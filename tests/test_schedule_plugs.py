@@ -372,3 +372,14 @@ def test_plug_firing_is_recorded_in_schedule_state(
     assert entry.last_result == "ok"
     assert entry.last_detail == "Candle Warmer: on"
     assert entry.rule_name == "Warmer"
+
+
+def test_contradicting_readback_is_an_error_not_ok(
+    cfg_file, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Driver accepted 'on' but the plug reads back off: a failed firing."""
+    fake = FakePlug()
+    fake.result = PowerResult(ok=True, state=PlugState(on=False), error=None)
+    fake.install(monkeypatch)
+    assert daemon_mod.fire_rule(rule("power on"), dry_run=False) == (
+        "error", "Candle Warmer: commanded on, plug reports off")

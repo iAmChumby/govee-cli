@@ -319,6 +319,12 @@ def _fire_plug(
         return "error", result.error or "plug command failed"
 
     state = result.state
+    if state.on is not None and state.on is not on:
+        # The driver accepted the command but the plug reads back the other
+        # way. candle-warmer treated this as a failed run, and a firing that
+        # did not take effect must not be counted as one that did.
+        actual = "on" if state.on else "off"
+        return "error", f"{name}: commanded {verb}, plug reports {actual}"
     if state.on is True:
         return "ok", f"{name}: on"
     if state.on is False:
