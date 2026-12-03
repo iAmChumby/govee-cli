@@ -322,11 +322,15 @@ def captured_from_authored(device: dict, model: str) -> CapturedDevice:
     """
     plug_ref = device.get("device")
     if device.get("kind") == "plug" or plug_ref:
-        power = bool(device.get("power", True))
+        raw_power = device.get("power")
+        # An authored plug row states its power; a missing or non-bool value is
+        # "could not tell", recorded as unknown (restore skips it), never "off".
+        power = raw_power if isinstance(raw_power, bool) else None
         return CapturedDevice(
             device_id=plug_ref or device["device_id"], model=model, power=power,
             brightness=None, color=None, color_temp_k=None,
-            mode="basic" if power else "off", label=None, payload=None,
+            mode="unknown" if power is None else ("basic" if power else "off"),
+            label=None, payload=None,
             kind="plug",
         )
 
@@ -481,9 +485,11 @@ def _plan_device(device: CapturedDevice) -> list[RestoreStep]:
                     device_kind="plug",
                 )
             ]
-        if device.mode == "off":
+        # mode and power must agree; a hand-edited row where they do not is
+        # restored as nothing rather than guessed.
+        if device.mode == "off" and device.power is not True:
             on = False
-        elif device.mode == "basic":
+        elif device.mode == "basic" and device.power is not False and device.power is not None:
             on = True
         else:
             return [

@@ -577,3 +577,22 @@ def test_restore_skips_unknown_plug_without_calling_the_service():
     assert result.ok
     assert result.results[0].skipped_reason == "plug state was unreadable at capture"
     assert fake.calls == []
+
+
+def test_authored_plug_without_power_is_unknown_not_off() -> None:
+    from govee_cli.room_scenes import captured_from_authored
+
+    d = captured_from_authored({"device": "Fake", "power": None}, model="HS103")
+    assert (d.mode, d.power) == ("unknown", None)
+
+
+def test_plug_row_with_basic_mode_but_null_power_is_not_restored_on() -> None:
+    from govee_cli.room_scenes import CapturedDevice, _plan_device
+
+    row = CapturedDevice(
+        device_id="tplink-cloud:X", model="HS103", power=None, brightness=None,
+        color=None, color_temp_k=None, mode="basic", label=None, payload=None,
+        kind="plug",
+    )
+    steps = _plan_device(row)
+    assert [s.kind for s in steps] == ["unknown"] and steps[0].skipped_reason
