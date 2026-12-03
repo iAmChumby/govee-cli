@@ -140,8 +140,14 @@ class ExplodingDriver:
         raise ValueError("missing token")
 
 
-def fake_stat(*, mode: int, uid: int = 0):
-    """A stat callable: the directory looks normal, files carry ``mode``."""
+def fake_stat(*, mode: int, uid: int | None = None):
+    """A stat callable: the directory looks normal, files carry ``mode``.
+
+    The owner defaults to the user running the tests, so only the mode is
+    under test unless a test passes ``uid`` (uid 0 is "us" only on Windows).
+    """
+    if uid is None:
+        uid = os.getuid() if hasattr(os, "getuid") else 0
 
     def stat_fn(path) -> types.SimpleNamespace:
         if path.is_dir():
