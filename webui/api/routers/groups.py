@@ -17,6 +17,7 @@ verb-to-mode mapping mirrors ``devices.py``'s ``_record_ledger_mode`` exactly
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import Any, cast
 
 from fastapi import APIRouter, Request
@@ -25,6 +26,14 @@ from govee_cli import ledger
 from govee_cli.commands.group import _apply_http_command, _apply_v2_command
 from govee_cli.config import GoveeConfig, load_config, save_config
 from govee_cli.http import GoveeHTTP
+from govee_cli.plugs.service import (
+    MAX_INFLIGHT_PER_DRIVER,
+    PLUG_COMMANDS,
+    PlugService,
+    PlugTarget,
+    PowerResult,
+    resolve_plug,
+)
 from govee_cli.transport import CLOUD_V1, CLOUD_V2
 
 from ..deps import (
@@ -44,6 +53,38 @@ from ..schemas import GroupCreateRequest, GroupRunRequest
 
 router = APIRouter()
 
+# Mirrors commands/group.py: the service's own limit is four calls per driver,
+# and its in-flight counter is decremented by a done-callback that can lag the
+# `future.result()` return. Each of N group workers may briefly occupy two
+# slots (one finishing, one starting), so two workers is the largest N that can
+# never exceed the service's four.
+_GROUP_INFLIGHT_PER_DRIVER = max(1, MAX_INFLIGHT_PER_DRIVER // 2)
+
+#: Why a plug is skipped when the broadcast names a light-only command.
+PLUG_SKIP_REASON = "a plug only supports power"
+
+
+def _plug_service(cfg: GoveeConfig) -> PlugService:
+    """The CLI's service, sharing its registry seam with `plug` commands."""
+    from govee_cli.commands.plug import _service
+
+    return _service(cfg)
+
+
+def _plug_label(target: PlugTarget) -> str:
+    return target.config.name or target.device_id
+
+
+def _plug_state_block(result: PowerResult) -> dict[str, Any]:
+    """The spec's plug_state block, with no claim the read did not make."""
+    return {
+        "on": result.state.on,
+        "online": result.state.online,
+        "detail": result.state.detail,
+        "assumed_from_ledger": False,
+        "ledger_at": None,
+    }
+
 
 async def _load_cfg() -> GoveeConfig:
     return cast(GoveeConfig, await run_blocking(load_config))
@@ -61,9 +102,14 @@ async def create_group(body: GroupCreateRequest) -> dict[str, Any]:
     cfg = await _load_cfg()
     macs: list[str] = []
     for ref in body.devices:
-        target = resolve_ref(cfg, ref)
-        if target.device_id not in macs:
-            macs.append(target.device_id)
+        # Partition by kind first: resolve_ref deliberately rejects a plug,
+        # and a plug's MAC-shaped id must never be treated as a light.
+        plug = resolve_plug(cfg, ref)
+        device_id = (
+            plug.device_id if plug is not None else resolve_ref(cfg, ref).device_id
+        )
+        if device_id not in macs:
+            macs.append(device_id)
 
     def save() -> None:
         fresh = load_config()
@@ -99,7 +145,32 @@ async def group_state(request: Request, name: str) -> dict[str, Any]:
 
     devices: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    service: PlugService | None = None
     for ref in refs:
+        plug = resolve_plug(cfg, ref)
+        if plug is not None:
+            if service is None:
+                service = _plug_service(cfg)
+            try:
+                shown = await run_blocking(service.display_state, plug)
+                devices.append(
+                    {
+                        "ref": _plug_label(plug),
+                        "id": plug.device_id,
+                        "kind": "plug",
+                        "model": plug.config.model or None,
+                        "name": _plug_label(plug),
+                        "transport": "plug",
+                        "online": shown.get("online"),
+                        # No brightness/colour/temperature/capabilities:
+                        # a plug has none, and an omitted field is honest.
+                        "plug_state": shown,
+                    }
+                )
+            except Exception as e:
+                message = str(getattr(e, "message", e)) or e.__class__.__name__
+                errors.append({"ref": ref, "message": message})
+            continue
         try:
             target = resolve_ref(cfg, ref)
             raw = await read_state(request, target)
@@ -124,8 +195,32 @@ async def run_group_command(request: Request, name: str,
     if refs is None:
         raise not_found(f"Group '{name}' not found.")
 
-    results: list[dict[str, Any]] = []
-    for ref in refs:
+    entries: list[dict[str, Any] | None] = [None] * len(refs)
+    plug_work: list[tuple[int, PlugTarget]] = []
+    service: PlugService | None = None
+    # A plug supports exactly these two commands; everything else is a
+    # light-only broadcast, and each plug is reported skipped (not failed).
+    plug_on = PLUG_COMMANDS.get(" ".join(body.command.split()))
+
+    for index, ref in enumerate(refs):
+        # Kind decides before resolve_ref: a plug's MAC-shaped id must never
+        # reach the light resolver's BLE fallback.
+        plug = resolve_plug(cfg, ref)
+        if plug is not None:
+            if plug_on is None:
+                entries[index] = {
+                    "ref": _plug_label(plug),
+                    "id": plug.device_id,
+                    "kind": "plug",
+                    "ok": True,
+                    "skipped": PLUG_SKIP_REASON,
+                }
+            else:
+                if service is None:
+                    service = _plug_service(cfg)
+                plug_work.append((index, plug))
+            continue
+
         try:
             target = resolve_ref(cfg, ref)
             await _apply_to_member(request, target, body.command)
@@ -135,13 +230,80 @@ async def run_group_command(request: Request, name: str,
             record_write(request, target, _echo_fields_for(body.command))
             _record_ledger_mode_for_group(target, body.command)
             invalidate_state(request, target)
-            results.append({"ref": target.label, "id": target.device_id, "ok": True})
+            entries[index] = {
+                "ref": target.label, "id": target.device_id, "ok": True
+            }
         except Exception as e:
             message = str(getattr(e, "message", e)) or e.__class__.__name__
-            results.append({"ref": ref, "id": ref, "ok": False, "error": message})
+            entries[index] = {
+                "ref": ref, "id": ref, "ok": False, "error": message
+            }
 
+    if plug_work:
+        if service is None or plug_on is None:  # pragma: no cover - unreachable invariant
+            raise RuntimeError("internal error: plug work without a power command")
+        for index, entry in await _run_plug_power(service, plug_work, plug_on):
+            entries[index] = entry
+
+    results = [entry for entry in entries if entry is not None]
     ok_all = all(r["ok"] for r in results)
     return {"group": name, "command": body.command, "ok": ok_all, "results": results}
+
+
+async def _run_plug_power(
+    service: PlugService,
+    work: list[tuple[int, PlugTarget]],
+    on: bool,
+) -> list[tuple[int, dict[str, Any]]]:
+    """Power every plug concurrently, bounded per driver, order preserved.
+
+    The router is async, so ``PlugService`` (blocking, with its own deadlines)
+    runs on worker threads through ``run_blocking``. The per-driver semaphore
+    keeps concurrent calls under the service's inflight limit, so a large
+    group never trips "driver busy".
+    """
+    semaphores: dict[str, asyncio.Semaphore] = {}
+
+    def semaphore_for(target: PlugTarget) -> asyncio.Semaphore:
+        name = target.config.driver or ""
+        sem = semaphores.get(name)
+        if sem is None:
+            sem = asyncio.Semaphore(_GROUP_INFLIGHT_PER_DRIVER)
+            semaphores[name] = sem
+        return sem
+
+    async def call(target: PlugTarget) -> PowerResult:
+        async with semaphore_for(target):
+            return cast(
+                PowerResult,
+                await run_blocking(partial(service.power, target, on, source="group")),
+            )
+
+    results = await asyncio.gather(*(call(target) for _, target in work))
+    return [
+        (index, _plug_power_entry(target, result, on))
+        for (index, target), result in zip(work, results, strict=True)
+    ]
+
+
+def _plug_power_entry(
+    target: PlugTarget, result: PowerResult, on: bool
+) -> dict[str, Any]:
+    """One member's run result, including the spec's plug_state block."""
+    entry: dict[str, Any] = {
+        "ref": _plug_label(target),
+        "id": target.device_id,
+        "kind": "plug",
+        "ok": result.ok,
+    }
+    if result.ok:
+        entry["commanded"] = "on" if on else "off"
+    else:
+        entry["error"] = result.error or (
+            f"could not turn {_plug_label(target)} {'on' if on else 'off'}"
+        )
+    entry["plug_state"] = _plug_state_block(result)
+    return entry
 
 
 def _echo_fields_for(cmd: str) -> dict[str, Any]:

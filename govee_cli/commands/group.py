@@ -1,21 +1,53 @@
-"""group command — multi-device groups with BLE + HTTP support."""
+"""group command — multi-device groups with BLE + HTTP support.
+
+Groups may mix lights and plugs. Membership is partitioned by
+``DeviceConfig.kind`` **before** any ``transport_for``/``Target``/BLE logic:
+a Govee plug's id is MAC-shaped, so the light path would treat it as an
+address. Plugs go only through ``PlugService``; power is the one command they
+support, and plug calls run in parallel under the service's own deadlines.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import click
 
 from govee_cli.ble import GoveeBLE
 from govee_cli.ble.protocol import Command
-from govee_cli.config import load_config, resolve_device_ref, save_config
+from govee_cli.config import (
+    DeviceConfig,
+    GoveeConfig,
+    load_config,
+    resolve_device_ref,
+    save_config,
+)
 from govee_cli.exceptions import DeviceNotConfigured, GoveeError
 from govee_cli.http import GoveeHTTP, GoveeHTTPError
+from govee_cli.plugs.service import (
+    MAX_INFLIGHT_PER_DRIVER,
+    PLUG_COMMANDS,
+    PlugService,
+    PlugTarget,
+    PowerResult,
+    resolve_plug,
+)
 from govee_cli.transport import CLOUD_V1, CLOUD_V2, transport_for
 
 if TYPE_CHECKING:
     from govee_cli.http_v2 import GoveeHTTPv2
+
+
+# The service refuses a fifth simultaneous call per driver ("driver busy").
+# Its in-flight counter is decremented by a done-callback, which can run a
+# moment after `future.result()` returns — so each group worker may briefly
+# hold one finished call plus one new call. N workers can therefore occupy 2N
+# service slots; two is the largest N that can never exceed four.
+_GROUP_INFLIGHT_PER_DRIVER = max(1, MAX_INFLIGHT_PER_DRIVER // 2)
 
 
 @click.group()
@@ -81,8 +113,9 @@ def group_state(name: str) -> None:
 
     from govee_cli.http_v2 import GoveeHTTPv2, GoveeV2Error
 
-    v1_client = GoveeHTTP()
+    v1_client = None
     v2_client_instance = None
+    plug_service: PlugService | None = None
     all_ok = True
 
     for ref in group_refs:
@@ -96,6 +129,28 @@ def group_state(name: str) -> None:
                 click.echo(f"⚠️  '{ref}' — device not found, skipping")
                 all_ok = False
                 continue
+
+        # Kind decides before transport: a plug id must never be handed to a
+        # transport lookup, and a plug has no brightness/colour/temperature.
+        if dev_cfg is not None and dev_cfg.kind == "plug":
+            target = resolve_plug(cfg, mac)
+            if target is None:
+                click.echo(f"  ❌ {mac} — configured plug could not be resolved")
+                all_ok = False
+                continue
+            if plug_service is None:
+                plug_service = _plug_service(cfg)
+            shown = plug_service.display_state(target)
+            from govee_cli.commands.plug import _display_text
+
+            if shown.get("assumed_from_ledger") or shown.get("on") is None:
+                icon = "⚠️"
+                all_ok = False
+            else:
+                icon = "✅" if shown["on"] else "⚪"
+            label = target.config.name or target.device_id
+            click.echo(f'  {icon} "{label}": {_display_text(shown)}')
+            continue
 
         model = dev_cfg.model if dev_cfg else None
         label = dev_cfg.name if dev_cfg and dev_cfg.name else mac
@@ -127,6 +182,8 @@ def group_state(name: str) -> None:
             continue
 
         if transport == CLOUD_V1:
+            if v1_client is None:
+                v1_client = GoveeHTTP()
             try:
                 state = v1_client.get_state(mac, cloud_model)
             except GoveeHTTPError:
@@ -168,58 +225,77 @@ def run(name: str, command: tuple[str, ...], adapter: str) -> None:
     if not group_refs:
         raise click.ClickException(f"Group '{name}' not found.")
 
-    macs = []
-    for ref in group_refs:
-        try:
-            mac, _ = resolve_device_ref(cfg, ref)
-            macs.append(mac)
-        except DeviceNotConfigured:
-            # Try as uppercase MAC directly from config (group stores MACs as-is)
-            if ref.upper() in cfg.devices:
-                macs.append(ref.upper())
-            elif len(ref) == 17 and ref.count(":") == 5:
-                macs.append(ref.upper())
-            else:
-                raise click.ClickException(
-                    f"Device '{ref}' not found. Run: govee-cli scan-http --sync"
-                ) from None
-
+    members = _resolve_group_members(cfg, group_refs)
     cmd_str = " ".join(command)
-    results = []
+    # A plug supports exactly these two strings. Everything else is a
+    # light-only command: it runs on lights and each plug is reported skipped.
+    plug_on = PLUG_COMMANDS.get(cmd_str)
 
-    for mac in macs:
-        device_cfg = cfg.devices.get(mac.upper())
-        model = device_cfg.model if device_cfg else None
+    results: dict[int, _MemberResult] = {}
+    plug_work: list[tuple[int, PlugTarget]] = []
+    for index, member in enumerate(members):
+        # Partition by kind before `transport_for` — see the module docstring.
+        if member.device_cfg is not None and member.device_cfg.kind == "plug":
+            target = resolve_plug(cfg, member.device_id)
+            if target is None:
+                results[index] = _MemberResult(
+                    ok=False, message="configured plug could not be resolved"
+                )
+            elif plug_on is None:
+                results[index] = _MemberResult(
+                    ok=True,
+                    skipped=True,
+                    message=(
+                        f'skipped "{_plug_label(target)}": '
+                        f"a plug only supports power"
+                    ),
+                )
+            else:
+                plug_work.append((index, target))
+            continue
 
+    if plug_work:
+        if plug_on is None:  # pragma: no cover - unreachable: work only exists with a command
+            raise click.ClickException("internal error: plug work without a power command")
+        service = _plug_service(cfg)
+        results.update(_run_plug_power(service, plug_work, plug_on))
+
+    for index, member in enumerate(members):
+        if index in results:
+            continue
+        model = member.device_cfg.model if member.device_cfg else None
         transport = transport_for(model)
         cloud_model = model or ""
+        device_id = member.device_id
 
         if transport == CLOUD_V2:
             from govee_cli.http_v2 import GoveeHTTPv2, GoveeV2Error
 
             try:
-                _apply_v2_command(GoveeHTTPv2(), mac, cloud_model, cmd_str)
-                results.append((mac, True, "ok"))
+                _apply_v2_command(GoveeHTTPv2(), device_id, cloud_model, cmd_str)
+                results[index] = _MemberResult(ok=True, message="ok")
             except (GoveeV2Error, click.ClickException) as e:
-                results.append((mac, False, str(e)))
+                results[index] = _MemberResult(ok=False, message=str(e))
             continue
 
         if transport == CLOUD_V1:
             try:
-                _apply_http_command(GoveeHTTP(), mac, cloud_model, cmd_str)
-                results.append((mac, True, "ok"))
+                _apply_http_command(GoveeHTTP(), device_id, cloud_model, cmd_str)
+                results[index] = _MemberResult(ok=True, message="ok")
             except (GoveeHTTPError, click.ClickException) as e:
-                results.append((mac, False, str(e)))
+                results[index] = _MemberResult(ok=False, message=str(e))
             continue
 
         # BLE fallback
         try:
             from govee_cli.commands._common import Target
 
-            ble_mac = Target(mac, model, transport, cfg).ble_mac
+            ble_mac = Target(device_id, model, transport, cfg).ble_mac
             maybe_parsed = _parse_inline_command(cmd_str, device_model=model)
             if maybe_parsed is None:
-                results.append((mac, False, f"Unknown command: {cmd_str}"))
+                results[index] = _MemberResult(
+                    ok=False, message=f"Unknown command: {cmd_str}"
+                )
                 continue
             parsed: Command = maybe_parsed
 
@@ -231,16 +307,136 @@ def run(name: str, command: tuple[str, ...], adapter: str) -> None:
                     await client.execute(command)
 
             asyncio.run(run_ble())
-            results.append((mac, True, "ok"))
+            results[index] = _MemberResult(ok=True, message="ok")
         except GoveeError as e:
-            results.append((mac, False, str(e)))
+            results[index] = _MemberResult(ok=False, message=str(e))
 
-    for mac, ok, msg in results:
-        status = "✅" if ok else "❌"
-        detail = f" — {msg}" if not ok else ""
-        click.echo(f"{status} {mac}{detail}")
+    _print_group_results(members, results)
 
-    if not all(r[1] for r in results):
+
+@dataclass(frozen=True)
+class _GroupMember:
+    """One configured (or ad-hoc) group member, resolved but not routed."""
+
+    device_id: str
+    device_cfg: DeviceConfig | None
+
+
+@dataclass(frozen=True)
+class _MemberResult:
+    ok: bool
+    message: str
+    skipped: bool = False
+
+
+def _resolve_group_members(
+    cfg: GoveeConfig, refs: list[str]
+) -> list[_GroupMember]:
+    """Resolve group refs the way `group run` always has.
+
+    Unconfigured refs keep the old behaviour: an uppercase config key, or a
+    6-octet MAC-shaped id that falls through to BLE. Nobody's kind is guessed.
+    """
+    members: list[_GroupMember] = []
+    for ref in refs:
+        try:
+            device_id, device_cfg = resolve_device_ref(cfg, ref)
+        except DeviceNotConfigured:
+            if ref.upper() in cfg.devices:
+                device_id = ref.upper()
+                device_cfg = cfg.devices[device_id]
+            elif len(ref) == 17 and ref.count(":") == 5:
+                device_id = ref.upper()
+                device_cfg = None
+            else:
+                raise click.ClickException(
+                    f"Device '{ref}' not found. Run: govee-cli scan-http --sync"
+                ) from None
+        members.append(_GroupMember(device_id=device_id, device_cfg=device_cfg))
+    return members
+
+
+def _plug_service(cfg: GoveeConfig) -> PlugService:
+    """The CLI's service, sharing its registry seam with `plug` commands."""
+    from govee_cli.commands.plug import _service
+
+    return _service(cfg)
+
+
+def _plug_label(target: PlugTarget) -> str:
+    return target.config.name or target.device_id
+
+
+def _member_label(member: _GroupMember) -> str:
+    if member.device_cfg is not None and member.device_cfg.kind == "plug":
+        return member.device_cfg.name or member.device_id
+    return member.device_id
+
+
+def _run_plug_power(
+    service: PlugService,
+    work: list[tuple[int, PlugTarget]],
+    on: bool,
+) -> dict[int, _MemberResult]:
+    """Power every plug in parallel, bounded per driver, order preserved.
+
+    A semaphore per driver name keeps concurrent calls under the service's
+    inflight limit, so a big group never trips "driver busy". Each call still
+    has the service's own deadline.
+    """
+    semaphores: dict[str, threading.Semaphore] = {
+        name: threading.Semaphore(_GROUP_INFLIGHT_PER_DRIVER)
+        for name in {target.config.driver or "" for _, target in work}
+    }
+
+    def call(target: PlugTarget) -> PowerResult:
+        with semaphores[target.config.driver or ""]:
+            return service.power(target, on, source="group")
+
+    results: dict[int, _MemberResult] = {}
+    with ThreadPoolExecutor(
+        max_workers=len(work), thread_name_prefix="govee-group-plug"
+    ) as pool:
+        futures = {pool.submit(call, target): index for index, target in work}
+        for future, index in futures.items():
+            results[index] = _plug_power_result(future.result(), on)
+    return results
+
+
+def _plug_power_result(result: PowerResult, on: bool) -> _MemberResult:
+    """Render a PowerResult: an unread readback is success, a refusal is not."""
+    if not result.ok:
+        reason = result.error or result.state.detail or (
+            f"could not turn {'on' if on else 'off'}"
+        )
+        return _MemberResult(ok=False, message=reason)
+    if result.state.on is None:
+        detail = result.state.detail or "no detail"
+        return _MemberResult(
+            ok=True,
+            message=f"commanded {'on' if on else 'off'}, state unread ({detail})",
+        )
+    return _MemberResult(ok=True, message="on" if result.state.on else "off")
+
+
+def _print_group_results(
+    members: list[_GroupMember], results: dict[int, _MemberResult]
+) -> None:
+    failed = False
+    for index, member in enumerate(members):
+        result = results[index]
+        if result.skipped:
+            click.echo(result.message)
+        elif not result.ok:
+            failed = True
+            click.echo(f"❌ {_member_label(member)} — {result.message}")
+        elif result.message == "ok":
+            # Keep the existing light output exactly as it was.
+            click.echo(f"✅ {_member_label(member)}")
+        else:
+            click.echo(f"✅ {_member_label(member)} — {result.message}")
+
+    if failed:
         raise SystemExit(1)
 
 
