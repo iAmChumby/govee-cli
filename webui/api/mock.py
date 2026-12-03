@@ -51,7 +51,14 @@ from govee_cli import ledger as ledger_mod
 from govee_cli import request_meter as request_meter_mod
 from govee_cli import room_scenes as room_scenes_mod
 from govee_cli.http_v2 import Capability, DIYScene, Scene, V2Device
+from govee_cli.plugs import registry as plug_registry_mod
 from govee_cli.plugs import secrets as plug_secrets_mod
+from govee_cli.plugs.driver import PlugState
+from govee_cli.plugs.registry import (
+    DriverRegistry,
+    LoadedDriver,
+    discover_drivers,
+)
 from govee_cli.schedule import owner as owner_mod
 from govee_cli.schedule import scheduler as scheduler_mod
 from govee_cli.transport import MODEL_SPECS
@@ -130,9 +137,117 @@ _INITIAL_STATE: dict[str, dict[str, Any]] = {
 
 _MOCK_API_KEY = "mock-key-2233445566778899"
 
+# Plugs the demo must be able to show in every state its surfaces distinguish.
+# The driver names match the fakes below; ``Mock Plug Orphan`` names a driver
+# whose drop-in raises at import, so the registry really does report a failure
+# rather than a hand-written one.
+MOCK_PLUGS: list[dict[str, str]] = [
+    {"id": "mock:plug-on", "name": "Mock Plug On", "driver": "mock"},
+    {"id": "mock:plug-off", "name": "Mock Plug Off", "driver": "mock"},
+    {"id": "mock:plug-unknown", "name": "Mock Plug Unknown", "driver": "mock"},
+    {"id": "mock:plug-offline", "name": "Mock Plug Offline", "driver": "mock"},
+    {"id": "mock:plug-slow", "name": "Mock Plug Slow", "driver": "mock-slow"},
+    {"id": "mock:plug-orphan", "name": "Mock Plug Orphan", "driver": "broken"},
+]
+
+_INITIAL_PLUG_STATE: dict[str, dict[str, Any]] = {
+    "mock:plug-on": {"on": True, "online": True, "detail": None},
+    "mock:plug-off": {"on": False, "online": True, "detail": None},
+    "mock:plug-unknown": {"on": None, "online": True, "detail": "state unreadable"},
+    "mock:plug-offline": {"on": None, "online": False, "detail": "plug is offline"},
+    "mock:plug-slow": {"on": True, "online": True, "detail": None},
+}
+
+_MOCK_PLUG_STATE: dict[str, dict[str, Any]] = {}
+
+
+def reset_plug_states() -> None:
+    """Restore the seeded plug states (called on install and by tests)."""
+    _MOCK_PLUG_STATE.clear()
+    for device_id, state in _INITIAL_PLUG_STATE.items():
+        _MOCK_PLUG_STATE[device_id] = dict(state)
+
+
+class MockPlugDriver:
+    """In-memory stand-in for a real plug driver.
+
+    State lives at module level, so separate ``PlugService`` instances (one per
+    request) still see one plug. ``delay`` is subclassed by the slow fixture;
+    ``calls`` counts every ``get_state`` so a test can prove the TTL cache
+    avoids the driver entirely on a second read.
+    """
+
+    name = "mock"
+    api_version = 1
+    delay = 0.0
+    calls = 0
+
+    def __init__(self, ctx: Any) -> None:
+        self.ctx = ctx
+
+    def turn_on(self, plug: Any) -> None:
+        state = _MOCK_PLUG_STATE.get(plug.device_id)
+        if state is not None:
+            state["on"] = True
+
+    def turn_off(self, plug: Any) -> None:
+        state = _MOCK_PLUG_STATE.get(plug.device_id)
+        if state is not None:
+            state["on"] = False
+
+    def get_state(self, plug: Any) -> PlugState:
+        MockPlugDriver.calls += 1
+        if self.delay:
+            time.sleep(self.delay)
+        state = _MOCK_PLUG_STATE.get(plug.device_id)
+        if state is None:
+            return PlugState(on=None, online=None, detail="no mock state for this plug")
+        return PlugState(
+            on=state["on"], online=state["online"], detail=state["detail"]
+        )
+
+
+class SlowMockPlugDriver(MockPlugDriver):
+    """The timed-out fixture: one second of work under a 0.2 s deadline."""
+
+    name = "mock-slow"
+    delay = 1.0
+
+
 # Install bookkeeping so repeated create_app() calls (tests) reuse one temp dir.
 _tmp_dir: pathlib.Path | None = None
 _originals: dict[str, Any] = {}
+
+_mock_registry: DriverRegistry | None = None
+
+
+def install_plug_registry() -> DriverRegistry:
+    """Build (once) the registry mock mode drives plugs through.
+
+    Discovery runs with ``eps=[]`` on purpose: mock mode must never import the
+    user's installed drivers or their entry points. The drop-in directory is
+    mock's own redirected temp dir and holds one file that raises on import,
+    so the failed half of the registry is produced by the real loader rather
+    than fabricated.
+    """
+    global _mock_registry
+    if _mock_registry is not None:
+        return _mock_registry
+    registry = discover_drivers(eps=[], dropin_dir=plug_secrets_mod.DROPIN_DIR)
+    registry.loaded["mock"] = LoadedDriver(
+        name="mock", cls=MockPlugDriver, source="mock (webui fixture)"
+    )
+    registry.loaded["mock-slow"] = LoadedDriver(
+        name="mock-slow", cls=SlowMockPlugDriver, source="mock (webui fixture)"
+    )
+    _mock_registry = registry
+    if "plug_registry" not in _originals:
+        _originals["plug_registry"] = plug_registry_mod._REGISTRY
+    # A sidecar path that reaches get_registry() directly (the CLI's service
+    # helper) must not discover the user's real drivers either.
+    plug_registry_mod._REGISTRY = registry
+    return registry
+
 
 
 def _latency_bounds() -> tuple[float, float]:
@@ -415,20 +530,30 @@ def install() -> pathlib.Path:
     plug_secrets_mod.SECRETS_PATH = _tmp_dir / "secrets.json"
     plug_secrets_mod.DROPIN_DIR = _tmp_dir / "drivers"
     plug_secrets_mod.DROPIN_DIR.mkdir(parents=True, exist_ok=True)
+    # A drop-in that raises at import. Discovery records it as a failure with
+    # its reason, which is the fixture behind "Mock Plug Orphan" — proving the
+    # other plugs still list and work while one driver is unusable.
+    (plug_secrets_mod.DROPIN_DIR / "broken.py").write_text(
+        '"""A mock drop-in that fails on import (the orphaned-plug fixture)."""\n'
+        'raise ImportError("mock drop-in raises at import")\n',
+        encoding="utf-8",
+    )
     plug_secrets_mod.DRIVER_STATE_DIR = _tmp_dir / "driver-state"
     plug_secrets_mod.DRIVER_STATE_DIR.mkdir(parents=True, exist_ok=True)
 
+    reset_plug_states()
     _seed_config(config_mod._CONFIG_PATH)
     _seed_schedules(scheduler_mod.SCHEDULE_FILE)
     _seed_room_scenes()
     _seed_schedule_state(scheduler_mod.SCHEDULE_STATE_PATH)
     _seed_owner(owner_mod.OWNER_PATH)
+    install_plug_registry()
     return _tmp_dir
 
 
 def uninstall() -> None:
     """Restore original paths and delete the temp dir. Used by tests."""
-    global _tmp_dir
+    global _mock_registry, _tmp_dir
     if _tmp_dir is None:
         return
     config_mod._CONFIG_PATH = _originals["config_path"]
@@ -447,6 +572,10 @@ def uninstall() -> None:
     plug_secrets_mod.SECRETS_PATH = _originals["secrets_path"]
     plug_secrets_mod.DROPIN_DIR = _originals["dropin_dir"]
     plug_secrets_mod.DRIVER_STATE_DIR = _originals["driver_state_dir"]
+    if "plug_registry" in _originals:
+        plug_registry_mod._REGISTRY = _originals["plug_registry"]
+    _mock_registry = None
+    _MOCK_PLUG_STATE.clear()
     shutil.rmtree(_tmp_dir, ignore_errors=True)
     _tmp_dir = None
     _originals.clear()
@@ -457,6 +586,13 @@ def _seed_config(path: pathlib.Path) -> None:
         dev["id"].upper(): {"model": dev["model"], "name": dev["name"]}
         for dev in MOCK_DEVICES
     }
+    for plug in MOCK_PLUGS:
+        devices[plug["id"]] = {
+            "model": "MOCK",
+            "name": plug["name"],
+            "kind": "plug",
+            "driver": plug["driver"],
+        }
     data = {
         "version": config_mod.CONFIG_VERSION,
         "api_key": _MOCK_API_KEY,
@@ -464,6 +600,9 @@ def _seed_config(path: pathlib.Path) -> None:
         "default_timeout": 10.0,
         "groups": {"living-room": [MOCK_DEVICES[0]["id"], MOCK_DEVICES[1]["id"]]},
         "devices": devices,
+        # The slow fixture must time out quickly enough for a demo/read test
+        # not to wait a real driver's 10 s deadline.
+        "plug_drivers": {"mock-slow": {"timeout_s": 0.2}},
     }
     if os.environ.get("GOVEE_WEBUI_MOCK_NO_LOCATION") != "1":
         # New York, timezone left unset so the UI shows "host: <zone>".

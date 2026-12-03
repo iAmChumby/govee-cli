@@ -40,6 +40,7 @@ from ..deps import (
     Resolved,
     apply_echo,
     get_client_async,
+    get_plug_service,
     invalidate_state,
     normalize_state,
     overlay_active_mode,
@@ -60,13 +61,6 @@ _GROUP_INFLIGHT_PER_DRIVER = MAX_INFLIGHT_PER_DRIVER
 
 #: Why a plug is skipped when the broadcast names a light-only command.
 PLUG_SKIP_REASON = "a plug only supports power"
-
-
-def _plug_service(cfg: GoveeConfig) -> PlugService:
-    """The CLI's service, sharing its registry seam with `plug` commands."""
-    from govee_cli.commands.plug import _service
-
-    return _service(cfg)
 
 
 def _plug_label(target: PlugTarget) -> str:
@@ -148,7 +142,7 @@ async def group_state(request: Request, name: str) -> dict[str, Any]:
         plug = resolve_plug(cfg, ref)
         if plug is not None:
             if service is None:
-                service = _plug_service(cfg)
+                service, _ = await get_plug_service(request, cfg)
             try:
                 shown = await run_blocking(service.display_state, plug)
                 devices.append(
@@ -215,7 +209,7 @@ async def run_group_command(request: Request, name: str,
                 }
             else:
                 if service is None:
-                    service = _plug_service(cfg)
+                    service, _ = await get_plug_service(request, cfg)
                 plug_work.append((index, plug))
             continue
 

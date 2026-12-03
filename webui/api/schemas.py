@@ -315,6 +315,84 @@ class DeviceRegisterRequest(BaseModel):
     static_mac: str | None = None
 
 
+class PlugStateOut(BaseModel):
+    """The honest state block a plug surface renders.
+
+    ``on`` is ``None`` when the driver could not tell — never ``False`` for
+    unreadable. When ``assumed_from_ledger`` is true, ``on`` is the last value
+    this machine *commanded* and ``ledger_at`` says when; it is not measured
+    state. The console's caption must keep that distinction (Task 13).
+    """
+
+    on: bool | None
+    online: bool | None
+    detail: str | None
+    assumed_from_ledger: bool
+    ledger_at: str | None
+
+
+class DeviceSummaryOut(BaseModel):
+    """One row of ``GET /devices``.
+
+    ``kind`` decides which half of the shape carries meaning. A light fills
+    power/brightness/colour/temp/active and leaves ``plug_state`` null; a plug
+    fills ``driver`` and ``plug_state`` and leaves the light-only fields null.
+    ``power`` is deliberately null for a plug: a plug's power lives in
+    ``plug_state``, where its provenance travels with it, and a second
+    unprovenanced copy here could be rendered as measured state.
+    """
+
+    ref: str
+    id: str
+    model: str | None
+    name: str | None
+    kind: Literal["light", "plug"]
+    transport: str
+    driver: str | None = None
+    online: bool | None = None
+    power: bool | None = None
+    brightness: int | None = None
+    color: dict[str, Any] | None = None
+    color_temp_k: int | None = None
+    active: dict[str, Any] | None = None
+    plug_state: PlugStateOut | None = None
+
+
+class DeviceListOut(BaseModel):
+    devices: list[DeviceSummaryOut]
+
+
+class DeviceDetailOut(DeviceSummaryOut):
+    """Single-device shape: the summary plus the light capability block.
+
+    Plugs leave ``capabilities`` null — they have no light transport to
+    describe, and a fabricated all-false block would claim one.
+    """
+
+    capabilities: dict[str, Any] | None = None
+
+
+class PlugDriverOut(BaseModel):
+    """One loaded plug driver, as ``GET /plugs/drivers`` reports it."""
+
+    name: str
+    source: str
+    api_version: int
+
+
+class FailedPlugDriverOut(BaseModel):
+    """A driver source that did not load; ``name`` is null if it never got that far."""
+
+    source: str
+    name: str | None
+    error: str
+
+
+class PlugDriversOut(BaseModel):
+    loaded: list[PlugDriverOut]
+    failed: list[FailedPlugDriverOut]
+
+
 class EffectPlayRequest(BaseModel):
     device: str
     file: str

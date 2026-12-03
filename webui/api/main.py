@@ -21,7 +21,7 @@ from fastapi import FastAPI
 from . import external_schedule
 from .deps import Settings, TTLCache, WriteEcho, run_blocking
 from .errors import install_error_handlers
-from .mock import MockV2
+from .mock import MockV2, install_plug_registry
 from .mock import install as install_mock
 from .playback import PlaybackManager
 from .routers import (
@@ -31,6 +31,7 @@ from .routers import (
     effects,
     groups,
     meter,
+    plugs,
     rooms,
     scenes,
     schedules,
@@ -149,6 +150,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.write_echo = WriteEcho()
     app.state.playback = PlaybackManager()
     app.state.mock_client = MockV2() if resolved.mock else None
+    # The demo sidecar's plugs are driven by hand-built fakes. Keeping the
+    # registry on app state (not only in the process cache) matters: the test
+    # harness resets that cache between tests, and mock mode must never fall
+    # through to the real entry points.
+    app.state.mock_plug_registry = (
+        install_plug_registry() if resolved.mock else None
+    )
     app.state.v2_client = None
     # In mock mode the runner is dry-run: it owns the lock as "sidecar (mock)"
     # and records would_fire, sending nothing. GOVEE_WEBUI_SCHEDULER=0 -> no
@@ -161,7 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for router in (
         devices.router, scenes.router, groups.router,
         schedules.router, config.router, effects.router,
-        calibration.router, meter.router, rooms.router,
+        calibration.router, meter.router, rooms.router, plugs.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

@@ -32,6 +32,7 @@ from ..deps import (
     apply_echo,
     get_client_async,
     get_config,
+    get_plug_service,
     get_state_cache,
     normalize_state,
     overlay_active_mode,
@@ -101,8 +102,10 @@ async def capture_room(request: Request, body: RoomSceneCaptureRequest) -> dict[
         # capture for every other device.
         if dev_cfg.kind == "plug":
             if plug_service is None:
-                plug_service = _plug_service(cfg)
+                plug_service, _ = await get_plug_service(request, cfg)
             plug = resolve_plug(cfg, mac)
+            mode: ledger.Mode
+            power: bool | None
             if plug is None:
                 # Unreachable for a kind=="plug" key; treat as unreadable rather
                 # than inventing a power state.
@@ -261,9 +264,15 @@ async def restore_room(
         v2: Any = await get_client_async(request)
     except Exception:
         v2 = None  # no API key: devices that need the cloud report it themselves
+    # A plug step runs in this process, so mock mode must hand the executor the
+    # app's fake-driver registry rather than letting it discover the real one.
+    plug_service = None
+    if any(device.kind == "plug" for device in scene.devices):
+        plug_service, _ = await get_plug_service(request, cfg)
     # Mock mode fakes only the HTTP clients; a BLE step there would be a real write.
     clients = room_restore.RestoreClients(
-        v2=v2, allow_ble=not request.app.state.settings.mock
+        v2=v2, allow_ble=not request.app.state.settings.mock,
+        plug_service=plug_service,
     )
     result = await run_blocking(functools.partial(
         room_restore.restore_scene, name, scene, cfg=cfg, clients=clients, source="webui",
@@ -314,13 +323,6 @@ def _refresh_after_restore(request: Request, cfg: GoveeConfig, scene: RoomScene,
 
 def _unprocessable(message: str) -> ApiError:
     return ApiError(422, "unprocessable", message)
-
-
-def _plug_service(cfg: GoveeConfig) -> PlugService:
-    """The CLI's service, sharing its registry seam with `plug` commands."""
-    from govee_cli.commands.plug import _service
-
-    return _service(cfg)
 
 
 def _authored_to_captured(cfg: GoveeConfig, rows: list[AuthoredDeviceIn]) -> list[CapturedDevice]:

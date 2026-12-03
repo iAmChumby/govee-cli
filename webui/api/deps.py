@@ -8,6 +8,7 @@ without hammering the rate limit.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import threading
@@ -24,6 +25,8 @@ from govee_cli import ledger
 from govee_cli.config import DeviceConfig, GoveeConfig, load_config, resolve_device_ref
 from govee_cli.exceptions import DeviceNotConfigured
 from govee_cli.http_v2 import DIYScene, Scene, V2Device
+from govee_cli.plugs.registry import DriverRegistry
+from govee_cli.plugs.service import PlugService, PlugTarget
 from govee_cli.transport import (
     BLE,
     CLOUD_V1,
@@ -517,6 +520,156 @@ def invalidate_state(request: Request, target: Resolved) -> None:
     get_state_cache(request).invalidate(target.device_id)
 
 
+# ---------------------------------------------------------------- plugs
+#
+# A plug's state comes from driver code with its own deadline, not from the
+# cloud, so it gets its own cache key (``plug:<device_id>``) in the same
+# TTLCache the light reads use. Keeping it there means one power write drops
+# exactly that plug's entry, and the console's poll sees its own command.
+
+PLUG_STATE_KEY_PREFIX = "plug:"
+
+
+def plug_state_key(target: PlugTarget) -> str:
+    return f"{PLUG_STATE_KEY_PREFIX}{target.device_id}"
+
+
+def unknown_plug_state(detail: str) -> dict[str, Any]:
+    """The shape every plug surface renders when nothing was measured."""
+    return {
+        "on": None,
+        "online": None,
+        "detail": detail,
+        "assumed_from_ledger": False,
+        "ledger_at": None,
+    }
+
+
+def _driver_load_failure(registry: DriverRegistry, name: str | None) -> str | None:
+    """The registry's reason for a failed driver name, or ``None``.
+
+    Matched by name the way ``instantiate`` does. A driver that failed at
+    import must read as "failed to load", not as the service's generic
+    "driver 'x' is not loaded" — the console shows this detail verbatim, and
+    the import error is the actionable half.
+    """
+    if not name:
+        return None
+    for entry in registry.failed:
+        if entry.name == name:
+            return entry.error
+    return None
+
+
+def plug_state_block(
+    registry: DriverRegistry, service: PlugService, target: PlugTarget
+) -> dict[str, Any]:
+    """One plug's display state, with a failed driver named as such.
+
+    Runs on a worker thread (drivers are blocking, deadline-bounded code).
+    Never raises: anything unexpected becomes ``on=None`` with its reason,
+    because the caller is a list route where one plug must not blank the grid
+    and where ``off`` is never a permissible fallback.
+    """
+    failure = _driver_load_failure(registry, target.config.driver)
+    if failure is not None:
+        return unknown_plug_state(f"driver failed to load: {failure}")
+    try:
+        return service.display_state(target)
+    except Exception as e:
+        return unknown_plug_state(str(e) or type(e).__name__)
+
+
+async def read_plug_states(
+    request: Request,
+    service: PlugService,
+    registry: DriverRegistry,
+    targets: list[PlugTarget],
+) -> dict[str, dict[str, Any]]:
+    """Read many plug states through the TTL cache, uncached ones concurrently.
+
+    ``GET /devices`` is polled, and each plug read may block for its driver's
+    whole deadline. Serial reads would make the list as slow as the sum of
+    every plug; ``asyncio.gather`` over worker threads makes it as slow as the
+    slowest one. Cached entries never touch a driver.
+    """
+    cache = get_state_cache(request)
+    generation = cache.current_generation()
+    shown: dict[str, dict[str, Any]] = {}
+    pending: list[PlugTarget] = []
+    for target in targets:
+        cached = cache.get(plug_state_key(target))
+        if cached is None:
+            pending.append(target)
+        else:
+            shown[target.device_id] = dict(cached)
+    if not pending:
+        return shown
+
+    results = await asyncio.gather(
+        *(
+            asyncio.to_thread(plug_state_block, registry, service, target)
+            for target in pending
+        ),
+        return_exceptions=True,
+    )
+    for target, result in zip(pending, results, strict=True):
+        state = (
+            unknown_plug_state(str(result) or type(result).__name__)
+            if isinstance(result, BaseException)
+            else result
+        )
+        shown[target.device_id] = state
+        cache.set(plug_state_key(target), state, generation=generation)
+    return shown
+
+
+async def read_plug_state(
+    request: Request,
+    service: PlugService,
+    registry: DriverRegistry,
+    target: PlugTarget,
+) -> dict[str, Any]:
+    states = await read_plug_states(request, service, registry, [target])
+    return states[target.device_id]
+
+
+def invalidate_plug_state(request: Request, target: PlugTarget) -> None:
+    get_state_cache(request).invalidate(plug_state_key(target))
+
+
+def _plug_registry_sync(request: Request) -> DriverRegistry:
+    """The registry plug routes construct services from.
+
+    Mock mode uses the app's hand-built registry, so the demo sidecar can
+    never import the real drivers or their entry points. A bare test app that
+    never went through ``create_app`` falls back to the CLI's own seam, which
+    is also the production path. A caller that patched that seam (the documented
+    test hook in ``commands.plug``) is honoured over the app's mock registry.
+    """
+    from govee_cli.commands import plug as plug_cmd
+    from govee_cli.plugs.registry import get_registry as real_get_registry
+
+    if request.app.state.settings.mock and plug_cmd.get_registry is real_get_registry:
+        registry = getattr(request.app.state, "mock_plug_registry", None)
+        if registry is not None:
+            return cast(DriverRegistry, registry)
+    return plug_cmd.get_registry()
+
+
+async def get_plug_registry(request: Request) -> DriverRegistry:
+    """Resolve the registry off the event loop: discovery imports driver code."""
+    return cast(DriverRegistry, await run_blocking(_plug_registry_sync, request))
+
+
+async def get_plug_service(
+    request: Request, cfg: GoveeConfig
+) -> tuple[PlugService, DriverRegistry]:
+    """A service plus the registry it was built from, shared by every plug route."""
+    registry = await get_plug_registry(request)
+    return PlugService(cfg, registry=registry), registry
+
+
 def capabilities_block(spec: ModelSpec | None) -> dict[str, Any]:
     """The capabilities object exactly as WEBUI_SPEC.md §4 defines it."""
     if spec is None:
@@ -639,6 +792,7 @@ __all__ = [
     "BLE",
     "CLOUD_V1",
     "CLOUD_V2",
+    "PLUG_STATE_KEY_PREFIX",
     "Resolved",
     "Settings",
     "TTLCache",
@@ -648,15 +802,23 @@ __all__ = [
     "capabilities_block",
     "get_client",
     "get_config",
+    "get_plug_registry",
+    "get_plug_service",
     "get_settings",
     "get_state_cache",
     "get_write_echo",
+    "invalidate_plug_state",
     "invalidate_state",
     "normalize_state",
     "overlay_active_mode",
+    "plug_state_block",
+    "plug_state_key",
+    "read_plug_state",
+    "read_plug_states",
     "read_state",
     "record_write",
     "require_v2_feature",
     "resolve_ref",
     "run_blocking",
+    "unknown_plug_state",
 ]

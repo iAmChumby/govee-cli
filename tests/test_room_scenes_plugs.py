@@ -368,10 +368,10 @@ class TestCapture:
         assert plug.color is None and plug.color_temp_k is None
         assert plug.label is None and plug.payload is None
 
-        # The lights are still captured, and are still lights.
-        lights = [d for d in scene.devices if d.device_id != PLUG_ID]
+        # The lights are still captured, and are still lights. (Mock mode also
+        # seeds plug devices now; filter by kind rather than counting rows.)
+        lights = [d for d in scene.devices if d.kind == "light"]
         assert len(lights) == len(MOCK_DEVICES)
-        assert all(d.kind == "light" for d in lights)
 
     def test_capture_never_resolves_a_plug_through_the_light_path(
         self, client, install_driver, monkeypatch
