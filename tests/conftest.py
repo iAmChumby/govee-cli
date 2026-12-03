@@ -115,3 +115,14 @@ def _reset_plug_registry():
     plug_registry.reset_registry()
     yield
     plug_registry.reset_registry()
+
+
+@pytest.fixture(autouse=True)
+def _no_plug_readback_settle_sleep(monkeypatch):
+    """PlugService re-reads a contradicting readback after real pauses; tests
+    record the pauses instead of sleeping through them."""
+    from govee_cli.plugs import service as plug_service
+
+    slept: list[float] = []
+    monkeypatch.setattr(plug_service, "_sleep", slept.append)
+    return slept

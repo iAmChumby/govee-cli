@@ -426,3 +426,52 @@ def test_back_to_back_calls_never_see_a_stale_busy_slot() -> None:
             seen.append(exc)
     assert seen == []
     assert service_mod._INFLIGHT.get("stale-slot-probe", 0) == 0
+
+
+class TestReadbackSettle:
+    """A cloud may report the old relay state for a few seconds after a command."""
+
+    def _flipping_registry(self, name: str, reads: list[bool | None]) -> DriverRegistry:
+        seq = list(reads)
+
+        class _Driver:
+            api_version = 1
+
+            def __init__(self, ctx: Any) -> None:
+                pass
+
+            def turn_on(self, plug: Any) -> None:
+                pass
+
+            def turn_off(self, plug: Any) -> None:
+                pass
+
+            def get_state(self, plug: Any) -> PlugState:
+                return PlugState(on=seq.pop(0) if len(seq) > 1 else seq[0])
+
+        _Driver.name = name  # type: ignore[attr-defined]
+        return DriverRegistry(loaded={name: LoadedDriver(name=name, cls=_Driver, source="t")})
+
+    def test_stale_readback_is_reread_until_it_agrees(
+        self, driver_name: str, _no_plug_readback_settle_sleep: list[float]
+    ) -> None:
+        reg = self._flipping_registry(driver_name, [True, True, False])
+        svc, target, _ = build_service(driver_name, registry=reg)
+        result = svc.power(target, False, source="cli")
+        assert (result.ok, result.state.on) == (True, False)
+        assert _no_plug_readback_settle_sleep == [1.5, 2.5]
+
+    def test_agreeing_readback_is_not_reread(
+        self, driver_name: str, _no_plug_readback_settle_sleep: list[float]
+    ) -> None:
+        svc, target, _ = build_service(driver_name, on=True)
+        assert svc.power(target, True, source="cli").state.on is True
+        assert _no_plug_readback_settle_sleep == []
+
+    def test_persistent_contradiction_is_reported_as_read(
+        self, driver_name: str, _no_plug_readback_settle_sleep: list[float]
+    ) -> None:
+        svc, target, _ = build_service(driver_name, on=True)
+        result = svc.power(target, False, source="cli")
+        assert (result.ok, result.state.on) == (True, True)  # the truth, not the wish
+        assert _no_plug_readback_settle_sleep == [1.5, 2.5, 3.0]

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any, TypeVar
@@ -58,6 +59,13 @@ MAX_INFLIGHT_PER_DRIVER = 4
 DEFAULT_TIMEOUT_S = 10.0
 
 BUSY_DETAIL = f"driver busy: {MAX_INFLIGHT_PER_DRIVER} calls still running"
+
+# A cloud can report the old relay state for a few seconds after accepting a
+# command (the Govee H5083 spike, 2026-12-02, read back the new state ~4s after
+# a turn_off). A readback that contradicts the command is re-read after these
+# pauses before it is believed; a readback that agrees, or is unknown, is not.
+READBACK_SETTLE_DELAYS_S: tuple[float, ...] = (1.5, 2.5, 3.0)
+_sleep: Callable[[float], None] = time.sleep
 
 #: The commands a plug supports. Anything else is a light-only command.
 PLUG_COMMANDS: dict[str, bool] = {"power on": True, "power off": False}
@@ -377,7 +385,13 @@ class PlugService:
                 "plug.ledger.failed", device_id=target.device_id, error=str(exc)
             )
 
-        return PowerResult(ok=True, state=self.state(target), error=None)
+        readback = self.state(target)
+        for delay in READBACK_SETTLE_DELAYS_S:
+            if readback.on is None or readback.on is on:
+                break
+            _sleep(delay)
+            readback = self.state(target)
+        return PowerResult(ok=True, state=readback, error=None)
 
     def state(self, target: PlugTarget) -> PlugState:
         """Read a plug's state. Unreadable is ``on=None`` with a stated reason."""
