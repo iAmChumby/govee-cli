@@ -15,6 +15,7 @@ import { panelIn } from "@/lib/motion";
 import { ConfirmDeleteButton } from "./confirm-delete-button";
 import { Field, INPUT_CLASS } from "./field";
 import { deleteDevice, registerDevice, type RegisterDeviceBody } from "./sidecar";
+import { onlineDot } from "@/components/device/plug-caption";
 
 /** The models this deployment supports (WEBUI_SPEC §3) — kept in step with
  *  `MODEL_SPECS` in `govee_cli/transport.py`, which is what actually decides
@@ -265,8 +266,8 @@ export function DevicesSection() {
               >
                 <span className="flex min-w-0 items-center gap-2.5 sm:w-44">
                   <StatusDot
-                    tone={d.online === false ? "off" : "ok"}
-                    label={d.online === false ? "offline" : "online"}
+                    tone={onlineDot(d.online).tone}
+                    label={onlineDot(d.online).label}
                   />
                   <span className="truncate text-body font-medium text-hi">
                     {d.name ?? d.ref}

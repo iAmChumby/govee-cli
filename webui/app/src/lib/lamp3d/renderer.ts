@@ -890,6 +890,13 @@ function drawView(
   renderer.render(view.scene, view.camera);
 }
 
+// Whether the previous frame painted any view. A frame that issues no GL calls
+// presents nothing, so the browser keeps showing the last presented image: with
+// every stage scrolled out of view (a dashboard of plugs below its lamps), the
+// last lamp frame stayed painted over whatever scrolled under it. The first
+// empty frame after a drawn one therefore clears the whole canvas once.
+let lastFrameDrewViews = false;
+
 function renderFrame(tSeconds: number): void {
   const renderer = sharedRenderer;
   const canvas = sharedCanvas;
@@ -913,6 +920,7 @@ function renderFrame(tSeconds: number): void {
     return view ? dueForSlowRedraw(view.lastSlowDrawAt, nowMs) : false;
   });
 
+  let drew = false;
   for (const { view: stageView, recomputeField } of plan) {
     const view = viewStates.get(stageView.id);
     if (!view || !stageView.box || !stageView.clipBox) continue;
@@ -924,7 +932,14 @@ function renderFrame(tSeconds: number): void {
       view.lastSlowDrawAt = nowMs;
     }
     drawView(view, rects, tSeconds, nowMs, recomputeField);
+    drew = true;
   }
+
+  if (!drew && lastFrameDrewViews) {
+    renderer.setScissorTest(false);
+    renderer.clear(true, true, true);
+  }
+  lastFrameDrewViews = drew;
 }
 
 /** `drawOnce()`'s implementation: measures the view's own current box

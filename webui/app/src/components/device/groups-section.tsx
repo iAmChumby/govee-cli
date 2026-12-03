@@ -12,7 +12,7 @@ import {
 import { cn } from "@/lib/cn";
 import { panelIn } from "@/lib/motion";
 import { QUICK_COLORS } from "@/lib/color-tokens";
-import { plugPowerWord } from "@/components/device/plug-caption";
+import { plugPowerWord, onlineDot } from "@/components/device/plug-caption";
 
 /* ==================================================================
    GroupsSection — the dashboard's broadcast panel (extracted from
@@ -105,8 +105,8 @@ export function GroupsSection() {
             {(state.data?.devices ?? []).map((d) => (
               <li key={d.id} className="flex items-center gap-3 py-2.5">
                 <StatusDot
-                  tone={d.online === false ? "off" : "ok"}
-                  label={d.online === false ? "offline" : "online"}
+                  tone={onlineDot(d.online).tone}
+                  label={onlineDot(d.online).label}
                 />
                 <span className="text-body text-hi">{d.name ?? d.ref}</span>
                 <span className="ml-auto font-mono text-data text-low">

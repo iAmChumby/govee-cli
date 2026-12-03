@@ -39,10 +39,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import signal
 import pathlib
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -705,8 +705,11 @@ class Checker:
                 self.goto(page, "/")
                 self.shot(page, f"{tag}-dashboard.png")
 
-                for name, slug, word in MOCK_PLUGS:
+                for i, (name, slug, word) in enumerate(MOCK_PLUGS):
                     href = "/device/" + quote(name)
+                    if i:
+                        # The previous plug's detail page is still loaded.
+                        self.goto(page, "/")
                     # Scope to the dashboard itself: the desktop rail also
                     # carries a link with this name, and scrolling that one
                     # into view would shoot the rail, not the plate.

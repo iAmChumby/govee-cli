@@ -94,3 +94,15 @@ export function plugStateOf(device: {
     }
   );
 }
+
+/** The status dot for a reported `online` value. `null`/absent is not a
+ *  measurement, so it is "online unknown" — never "online". Shared so the
+ *  rail, the groups list, settings and the plug plate cannot disagree. */
+export function onlineDot(online: boolean | null | undefined): {
+  tone: "ok" | "off" | "warn";
+  label: string;
+} {
+  if (online === true) return { tone: "ok", label: "online" };
+  if (online === false) return { tone: "off", label: "offline" };
+  return { tone: "warn", label: "online unknown" };
+}

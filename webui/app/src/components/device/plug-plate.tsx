@@ -12,8 +12,7 @@ import {
   isPlugMeasured,
   plugCaption,
   plugPowerWord,
-  plugStateOf,
-} from "./plug-caption";
+  plugStateOf, onlineDot } from "./plug-caption";
 import { PlugToggle } from "./plug-toggle";
 
 /* ==================================================================
@@ -38,9 +37,7 @@ export function PlugPlate({ device }: { device: DeviceSummary }) {
   const name = device.name ?? device.ref;
   const href = `/device/${encodeURIComponent(device.ref)}`;
   const online = state.online;
-  const dotTone = online === false ? "off" : online === true ? "ok" : "warn";
-  const dotLabel =
-    online === false ? "offline" : online === true ? "online" : "online unknown";
+  const { tone: dotTone, label: dotLabel } = onlineDot(online);
   const [error, setError] = React.useState<string | null>(null);
 
   return (

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PlugState } from "@/lib/api";
 import {
+  onlineDot,
   isPlugMeasured,
   plugCaption,
   plugPowerWord,
@@ -150,5 +151,14 @@ describe("plugStateOf", () => {
       ledger_at: null,
     });
     expect(plugStateOf({ online: false }).detail).toMatch(/state block/i);
+  });
+});
+
+describe("onlineDot", () => {
+  it("never calls an unreported online value online", () => {
+    expect(onlineDot(null)).toEqual({ tone: "warn", label: "online unknown" });
+    expect(onlineDot(undefined).label).toBe("online unknown");
+    expect(onlineDot(true)).toEqual({ tone: "ok", label: "online" });
+    expect(onlineDot(false)).toEqual({ tone: "off", label: "offline" });
   });
 });
