@@ -5,7 +5,10 @@ import asyncio
 import click
 
 from govee_cli.commands._common import resolve
+from govee_cli.commands.plug import describe_driver
+from govee_cli.config import load_config
 from govee_cli.exceptions import GoveeError
+from govee_cli.plugs.service import resolve_plug
 from govee_cli.transport import BLE, CLOUD_V2
 
 
@@ -15,6 +18,20 @@ from govee_cli.transport import BLE, CLOUD_V2
 @click.pass_context
 def command(ctx: click.Context, mac: str | None, adapter: str) -> None:
     """Print device info and current state."""
+    cfg = load_config()
+    ref = mac if mac is not None else (ctx.obj or {}).get("default_mac")
+    plug_target = resolve_plug(cfg, ref)
+    if plug_target is not None:
+        device = plug_target.config
+        click.echo(f"Device: {device.name or plug_target.device_id}")
+        click.echo(f"  ID: {plug_target.device_id}")
+        click.echo("  Kind: plug")
+        click.echo(f"  Model: {device.model or 'unknown'}")
+        click.echo(f"  Driver: {device.driver or 'none'}")
+        click.echo(f"  Driver source: {describe_driver(device.driver or '')}")
+        click.echo("  Capabilities: power")
+        return
+
     target = resolve(ctx, mac)
     spec = target.spec
 
