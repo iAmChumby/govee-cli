@@ -348,7 +348,6 @@ def test_not_owned_dropin_refused_on_posix(tmp_path, monkeypatch) -> None:
 def test_permission_check_skipped_off_posix(tmp_path, monkeypatch) -> None:
     write_dropin(tmp_path, "mine.py", driver_source("mine"))
     monkeypatch.setattr(registry_mod, "_is_posix", lambda: False)
-    monkeypatch.setattr(os, "name", "nt")
 
     reg = discover_drivers(eps=[], dropin_dir=tmp_path, stat=fake_stat(mode=0o777, uid=0))
 

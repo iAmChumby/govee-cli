@@ -111,7 +111,7 @@ _REGISTRY: DriverRegistry | None = None
 # Discovery imports code. Two threads racing it would import a drop-in twice
 # (and could see a half-populated ``sys.modules``), so the cache is filled
 # under a lock. The lock is never held by anything a driver calls.
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()  # a drop-in calling get_registry() at import must not deadlock
 
 
 def _entry_point_source(ep: importlib.metadata.EntryPoint) -> str:
@@ -172,7 +172,7 @@ def _driver_problem(cls: type) -> str | None:
     # ``getattr`` is deliberate: ``cls`` is any class found in a module, so the
     # attribute may genuinely be absent. The Protocol cast below covers the
     # attributes the checks have already proved exist.
-    name = getattr(cls, "name", None)  # noqa: B009
+    name = getattr(cls, "name", None)
     if not isinstance(name, str) or not name:
         return None
     if not hasattr(cls, "api_version"):
@@ -188,7 +188,7 @@ def _driver_problem(cls: type) -> str | None:
     return None
 
 
-def _consider(  # noqa: PLR0913 - one small helper, explicit by design
+def _consider(
     cls: type,
     source: str,
     failed: list[FailedDriver],
@@ -268,7 +268,13 @@ def _discover_dropins(
         problem = _permission_problem(path, stat_fn)
         if problem is not None:
             failed.append(
-                FailedDriver(source=str(path), error=f"refused drop-in: it {problem}", name=None)
+                # name = the stem, as for import failures, so a plug whose
+                # driver lives in this file reports why it is not loaded.
+                FailedDriver(
+                    source=str(path),
+                    error=f"refused drop-in: it {problem}",
+                    name=path.stem,
+                )
             )
             continue
         try:
@@ -392,7 +398,9 @@ def reset_registry() -> None:
         _REGISTRY = None
 
 
-def instantiate(name: str, cfg: GoveeConfig) -> PlugDriver:
+def instantiate(
+    name: str, cfg: GoveeConfig, *, registry: DriverRegistry | None = None
+) -> PlugDriver:
     """Construct the driver called ``name`` for this process.
 
     The context carries the driver's options from ``cfg.plug_drivers``, its
@@ -402,11 +410,20 @@ def instantiate(name: str, cfg: GoveeConfig) -> PlugDriver:
     a message, and "driver 'tplink-cloud' could not be constructed: ..." is
     actionable where a bare traceback is not.
 
+    Args:
+        name: The driver name it declared.
+        cfg: The loaded config, for driver options.
+        registry: The discovery result to construct from. ``None`` reads the
+            process-wide :func:`get_registry`; a caller that holds its own
+            registry (e.g. a test, or a service given one) passes it so the
+            driver comes from that registry rather than the global cache.
+
     Raises:
         DriverError: when no driver by that name loaded, or it failed to load
             (the load error is carried through), or its constructor raised.
     """
-    registry = get_registry()
+    if registry is None:
+        registry = get_registry()
     loaded = registry.loaded.get(name)
     if loaded is None:
         reason = "no such driver"
