@@ -135,3 +135,14 @@ def test_sidecar_still_accepts_an_ad_hoc_six_octet_mac() -> None:
 
     resolved = resolve_ref(GoveeConfig(), "AA:BB:CC:DD:EE:FF")
     assert resolved.device_cfg is None and resolved.transport == "ble"
+
+
+def test_cli_refuses_an_unregistered_cloud_id_instead_of_ble() -> None:
+    import click
+
+    from govee_cli import transport
+
+    with pytest.raises(click.ClickException, match="not registered"):
+        transport.resolve_target(GoveeConfig(), "16:DA:7C:E8:B1:18:F2:9C")
+    # A bare 6-octet MAC keeps its ad-hoc BLE fallback.
+    assert transport.resolve_target(GoveeConfig(), "AA:BB:CC:DD:EE:FF")[2] == "ble"

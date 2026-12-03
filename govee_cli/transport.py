@@ -266,8 +266,16 @@ def resolve_target(
     try:
         device_id, device_cfg = resolve_device_ref(config, ref)
     except Exception:
-        # An unregistered MAC is still usable over BLE, which is how the CLI
-        # behaved before a device registry existed.
+        # An unregistered 6-octet MAC is still usable over BLE, which is how
+        # the CLI behaved before a device registry existed. An unregistered
+        # 8-octet cloud id is not: Target.ble_mac would cut it to its last six
+        # octets, which is how a stale id once sent GATT packets to real
+        # bedroom hardware — and a deleted plug's id has exactly that shape.
+        if len(ref.split(":")) == 8:
+            raise click.ClickException(
+                f"'{ref}' is not registered. Run `govee-cli scan-http --sync` "
+                "(lights) or `govee-cli plug scan --sync` (plugs)."
+            ) from None
         return ref, None, BLE
 
     # Kind wins over everything below. Govee plug cloud ids are MAC-shaped, and
