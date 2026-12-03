@@ -82,7 +82,7 @@ def _state_text(state: PlugState) -> str:
 def _display_text(shown: dict) -> str:
     """Render ``PlugService.display_state`` with its provenance made explicit."""
     on = shown.get("on")
-    if shown.get("assumed_from_ledger"):
+    if shown.get("assumed_from_ledger") and on in (True, False):
         clock = _clock(shown.get("ledger_at"))
         when = f" at {clock}" if clock else ""
         commanded = "on" if on else "off"
