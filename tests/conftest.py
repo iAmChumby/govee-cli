@@ -59,6 +59,7 @@ import pytest
 
 from govee_cli import config as config_mod
 from govee_cli import envfile, http, http_v2, ledger, request_meter, room_scenes
+from govee_cli.plugs import registry as plug_registry
 from govee_cli.plugs import secrets as plug_secrets
 from govee_cli.schedule import owner, scheduler
 from webui.api import external_schedule
@@ -104,3 +105,13 @@ def _isolate_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(config_mod, "_CONFIG_PATH", tmp_path / "config.json")
     monkeypatch.setattr(http, "_CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setattr(http_v2, "_SCENE_CACHE_PATH", tmp_path / "scene-cache.json")
+
+
+@pytest.fixture(autouse=True)
+def _reset_plug_registry():
+    """A cached registry is process state: one test's drop-in must not be
+    visible to the next. Kept separate from ``_isolate_ledger`` because that
+    fixture returns early for the webui module, which must not skip this."""
+    plug_registry.reset_registry()
+    yield
+    plug_registry.reset_registry()
