@@ -17,6 +17,7 @@ import { useDevices, useGroups, useHealth } from "@/lib/queries";
 import { cn } from "@/lib/cn";
 import { panelIn, staggerParent } from "@/lib/motion";
 import { DevicePlate } from "@/components/device/device-plate";
+import { PlugPlate } from "@/components/device/plug-plate";
 import { GroupsSection } from "@/components/device/groups-section";
 
 /* ==================================================================
@@ -72,7 +73,7 @@ function Rail({ devices }: { devices: DeviceSummary[] }) {
               />
               <span className="truncate">{d.name ?? d.ref}</span>
               <span className="ml-auto font-mono text-data text-low">
-                {d.model}
+                {d.kind === "plug" ? "plug" : d.model}
               </span>
             </Link>
           ))}
@@ -242,7 +243,13 @@ export default function ConsolePage() {
                         <Skeleton className="mt-3.5 h-6 w-full" />
                       </Panel>
                     ))
-                  : filtered.map((d) => <DevicePlate key={d.id} device={d} />)}
+                  : filtered.map((d) =>
+                      d.kind === "plug" ? (
+                        <PlugPlate key={d.id} device={d} />
+                      ) : (
+                        <DevicePlate key={d.id} device={d} />
+                      ),
+                    )}
               </div>
               {!devices.isLoading && filtered.length === 0 && !devices.isError ? (
                 <p className="mt-3 font-mono text-data text-low">

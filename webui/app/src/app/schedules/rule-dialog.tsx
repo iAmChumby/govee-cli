@@ -23,6 +23,7 @@ import { useDevices, useRooms, useSaveSchedule, useSchedulePreview } from "@/lib
 import { formatRunAt, formatZone, wallHM } from "@/lib/schedule-format";
 
 import { Field, INPUT_CLASS } from "./field";
+import { PLUG_COMMANDS, commandProblem, normalizePlugCommand } from "./rule-command";
 import {
   type WhenKind,
   formatWhen,
@@ -290,6 +291,22 @@ function RuleForm({
   const sceneInfo = scenes.find((s) => s.name === draft.roomScene);
   const deviceOptions: DeviceSummary[] = devices.data ?? [];
   const deviceKnown = draft.device === "" || deviceOptions.some((d) => d.id === draft.device);
+  const selectedDevice = deviceOptions.find((d) => d.id === draft.device);
+  const plugTarget = selectedDevice?.kind === "plug";
+
+  /** Choosing a plug replaces a light-only command with the plug's default;
+   *  choosing a light keeps whatever was there (power on/off is valid for
+   *  both kinds). */
+  function chooseDevice(id: string) {
+    const chosen = deviceOptions.find((d) => d.id === id);
+    setDraft((prev) => ({
+      ...prev,
+      device: id,
+      command:
+        chosen?.kind === "plug" ? normalizePlugCommand(prev.command) : prev.command,
+    }));
+    setErrors({});
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -297,7 +314,14 @@ function RuleForm({
     if (!draft.name.trim()) found.name = "give the rule a name";
     if (draft.kind === "clock" && !CLOCK_PATTERN.test(draft.clock)) found.time = "time must be HH:MM (24h)";
     if (draft.days.length === 0) found.days = "pick at least one day";
-    if (draft.target === "device" && !draft.command.trim()) found.command = "what should run, e.g. power on";
+    if (draft.target === "device") {
+      if (!draft.command.trim()) {
+        found.command = "what should run, e.g. power on";
+      } else {
+        const problem = commandProblem(selectedDevice, draft.command);
+        if (problem) found.command = problem;
+      }
+    }
     if (draft.target === "room" && !draft.roomScene) found.room = "pick a room scene";
     setErrors(found);
     if (Object.keys(found).length > 0) return;
@@ -445,50 +469,97 @@ function RuleForm({
         {draft.target === "device" ? (
           <>
             <Field label="device" hint="omit to fire against the config default device">
-              <SelectBox label="Target device" value={draft.device} onChange={(v) => set("device", v)}>
+              <SelectBox label="Target device" value={draft.device} onChange={chooseDevice}>
                 <option value="">(default device)</option>
                 {!deviceKnown ? <option value={draft.device}>{draft.device}</option> : null}
                 {deviceOptions.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name ?? d.ref}
+                    {d.kind === "plug" ? " (plug)" : ""}
                   </option>
                 ))}
               </SelectBox>
             </Field>
-            <Field
-              label="command"
-              error={errors.command}
-              hint="same verbs as govee-cli power/brightness/color/temp/scene"
-            >
-              <Input
-                type="text"
-                value={draft.command}
-                onChange={(e) => set("command", e.target.value)}
-                placeholder="power on"
-                spellCheck={false}
-                autoComplete="off"
-                className={cn(INPUT_CLASS, "font-mono pointer-coarse:h-11")}
-              />
-            </Field>
-            <div className="-mt-2 flex flex-wrap gap-1.5 max-sm:grid max-sm:grid-cols-2">
-              {QUICK_COMMANDS.map((cmd) => (
-                <Pressable
-                  key={cmd}
-                  type="button"
-                  aria-pressed={draft.command === cmd}
-                  aria-label={`Use command ${cmd}`}
-                  onClick={() => set("command", cmd)}
-                  className={cn(
-                    "cursor-pointer rounded-chip border px-2.5 py-1.5 font-mono text-micro uppercase leading-none tracking-caps transition-colors duration-motion-150 pointer-coarse:min-h-11",
-                    draft.command === cmd
-                      ? "border-hairline-strong bg-accent-dim text-hi"
-                      : "border-hairline text-mid hover:border-hairline-strong hover:text-hi",
-                  )}
+            {plugTarget ? (
+              <div>
+                <span className="mb-1.5 block text-label uppercase leading-none tracking-micro text-mid">
+                  command
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {PLUG_COMMANDS.map((cmd) => {
+                    const active = draft.command === cmd;
+                    return (
+                      <Pressable
+                        key={cmd}
+                        type="button"
+                        aria-pressed={active}
+                        aria-label={`Use command ${cmd}`}
+                        onClick={() => set("command", cmd)}
+                        className="flex cursor-pointer items-center justify-center pointer-coarse:min-h-11"
+                      >
+                        {/* Grow the hit area, not the ink. */}
+                        <span
+                          className={cn(
+                            "inline-flex h-7 items-center rounded-btn border px-3 font-mono text-data leading-none transition-colors duration-motion-150",
+                            active
+                              ? "border-hairline-strong bg-accent-dim text-hi"
+                              : "border-hairline text-mid hover:border-hairline-strong hover:text-hi",
+                          )}
+                        >
+                          {cmd}
+                        </span>
+                      </Pressable>
+                    );
+                  })}
+                </div>
+                {errors.command ? (
+                  <span role="alert" className="mt-1.5 block font-mono text-data leading-snug text-ember">
+                    {errors.command}
+                  </span>
+                ) : (
+                  <span className="mt-1.5 block font-mono text-micro leading-snug text-low">
+                    a plug only switches power on or off
+                  </span>
+                )}
+              </div>
+            ) : (
+              <>
+                <Field
+                  label="command"
+                  error={errors.command}
+                  hint="same verbs as govee-cli power/brightness/color/temp/scene"
                 >
-                  {cmd}
-                </Pressable>
-              ))}
-            </div>
+                  <Input
+                    type="text"
+                    value={draft.command}
+                    onChange={(e) => set("command", e.target.value)}
+                    placeholder="power on"
+                    spellCheck={false}
+                    autoComplete="off"
+                    className={cn(INPUT_CLASS, "font-mono pointer-coarse:h-11")}
+                  />
+                </Field>
+                <div className="-mt-2 flex flex-wrap gap-1.5 max-sm:grid max-sm:grid-cols-2">
+                  {QUICK_COMMANDS.map((cmd) => (
+                    <Pressable
+                      key={cmd}
+                      type="button"
+                      aria-pressed={draft.command === cmd}
+                      aria-label={`Use command ${cmd}`}
+                      onClick={() => set("command", cmd)}
+                      className={cn(
+                        "cursor-pointer rounded-chip border px-2.5 py-1.5 font-mono text-micro uppercase leading-none tracking-caps transition-colors duration-motion-150 pointer-coarse:min-h-11",
+                        draft.command === cmd
+                          ? "border-hairline-strong bg-accent-dim text-hi"
+                          : "border-hairline text-mid hover:border-hairline-strong hover:text-hi",
+                      )}
+                    >
+                      {cmd}
+                    </Pressable>
+                  ))}
+                </div>
+              </>
+            )}
           </>
         ) : (
           <Field

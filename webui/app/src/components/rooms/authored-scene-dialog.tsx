@@ -162,13 +162,14 @@ function DeviceRow({
   onInclude,
   onChange,
 }: {
-  device: Pick<DeviceSummary, "ref" | "id" | "name" | "model" | "online">;
+  device: Pick<DeviceSummary, "ref" | "id" | "name" | "model" | "online" | "kind">;
   draft: Draft | undefined;
   onInclude: (on: boolean) => void;
   onChange: (patch: Partial<Draft>) => void;
 }) {
   const label = device.name ?? device.ref;
   const included = draft !== undefined;
+  const isPlug = device.kind === "plug";
   const range = rangeFor(device.model);
   const offline = device.online === false;
   const modes: AuthoredMode[] = range.diy ? ["colour", "white", "diy"] : ["colour", "white"];
@@ -179,6 +180,11 @@ function DeviceRow({
         <div className="min-w-0 flex-1">
           <p className="break-words text-body font-medium leading-snug text-hi">
             {label}
+            {isPlug ? (
+              <span className="ml-2 inline-flex items-center rounded-chip border border-hairline px-1.5 py-0.5 align-middle font-mono text-micro uppercase tracking-caps text-low">
+                plug
+              </span>
+            ) : null}
             {offline ? (
               <span className="ml-2 inline-flex items-center gap-1 align-middle font-mono text-data uppercase tracking-caps text-ember">
                 <AlertTriangle size={11} strokeWidth={1.75} aria-hidden />
@@ -217,7 +223,17 @@ function DeviceRow({
             />
           </div>
 
-          {draft.power ? (
+          {!draft.power ? (
+            <p className="font-mono text-micro leading-snug text-low">
+              {isPlug
+                ? "this plug will be switched off when the scene applies"
+                : "this device will be switched off when the scene applies"}
+            </p>
+          ) : isPlug ? (
+            <p className="font-mono text-micro leading-snug text-low">
+              a plug switches on or off only — no brightness, colour or scene
+            </p>
+          ) : (
             <>
               <div>
                 <div className="mb-1 flex items-baseline justify-between gap-3">
@@ -291,10 +307,6 @@ function DeviceRow({
                 <DiyPicker deviceRef={device.ref} draft={draft} onChange={onChange} />
               ) : null}
             </>
-          ) : (
-            <p className="font-mono text-micro leading-snug text-low">
-              this device will be switched off when the scene applies
-            </p>
           )}
         </div>
       ) : null}

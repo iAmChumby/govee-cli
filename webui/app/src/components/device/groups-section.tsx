@@ -12,6 +12,7 @@ import {
 import { cn } from "@/lib/cn";
 import { panelIn } from "@/lib/motion";
 import { QUICK_COLORS } from "@/lib/color-tokens";
+import { plugPowerWord } from "@/components/device/plug-caption";
 
 /* ==================================================================
    GroupsSection — the dashboard's broadcast panel (extracted from
@@ -109,7 +110,15 @@ export function GroupsSection() {
                 />
                 <span className="text-body text-hi">{d.name ?? d.ref}</span>
                 <span className="ml-auto font-mono text-data text-low">
-                  {d.power ? "on" : "off"} · {d.brightness ?? "?"}%
+                  {d.kind === "plug" ? (
+                    <>
+                      {plugPowerWord(d.plug_state)} · plug
+                    </>
+                  ) : (
+                    <>
+                      {d.power ? "on" : "off"} · {d.brightness ?? "?"}%
+                    </>
+                  )}
                 </span>
                 {d.color ? (
                   <span

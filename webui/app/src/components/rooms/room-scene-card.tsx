@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { AlertTriangle, CheckCircle2, MinusCircle, Pencil, RotateCcw, Trash2, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, MinusCircle, Pencil, Plug, RotateCcw, Trash2, XCircle } from "lucide-react";
 
 import { Button, Chip, Panel } from "@/components/ui";
 import {
@@ -13,66 +13,17 @@ import {
 import { useDeleteRoom, useDevices, useRestoreRoom, useRoomReferences } from "@/lib/queries";
 import { AuthoredSceneDialog } from "@/components/rooms/authored-scene-dialog";
 import { referenceWarning } from "@/components/rooms/authored-scene";
+import { aggregateBleed } from "@/components/rooms/room-scene-bleed";
+import { plugPowerWordFor } from "@/components/device/plug-caption";
 import { useDeviceBleed } from "@/lib/device-bleed";
-import { rgbToHsl, kelvinToRgb, prefersColorTemp, WARM_HSL, type Hsl } from "@/components/stage/color";
 import { cn } from "@/lib/cn";
 
 /* ==================================================================
    RoomSceneCard — WEBUI_V3_SPEC.md §10 T28. Tier: card surface is
    SIGNAL-SPILL (aggregate bleed, real captured data, never invented —
-   see aggregateBleed below); restore/delete are CONTROL-RESPONSE via
+   see room-scene-bleed.ts); restore/delete are CONTROL-RESPONSE via
    the shared Button's own press physics, nothing added here.
    ================================================================== */
-
-/** One captured device's colour as plain RGB, or null when it contributes
- *  nothing knowable (off, or captured with neither colour nor temp). */
-function effectiveRgb(device: CapturedDevice): [number, number, number] | null {
-  // `prefersColorTemp` because a capture taken in colour-temperature mode
-  // records a placeholder white in `color` next to the live temperature.
-  const tempK = device.color_temp_k ?? null;
-  if (tempK !== null && prefersColorTemp(device.color ?? null, tempK)) {
-    const [r, g, b] = kelvinToRgb(tempK);
-    return [r, g, b];
-  }
-  if (device.color) return device.color;
-  return null;
-}
-
-/**
- * "The palette this scene actually captured" — a plain RGB mean across the
- * devices that were on and had a known colour, per V3_VISUAL_DIRECTION.md
- * §C's own precedent (`dominant-hsl.ts`'s `paletteHsl` averages the same
- * way, for the same reason: two stops on opposite sides of the wheel should
- * settle to a neutral, not an arbitrary circular-mean side).
- *
- * Deliberately **not** a fabricated colour: a scene whose devices are all
- * off, or all `unknown`, resolves to `on: false`, which `useDeviceBleed`
- * renders as zero alpha — flat chassis, not a guessed hue. That is the
- * honesty rule applied one abstraction up: a card only shows colour when it
- * captured colour.
- */
-function aggregateBleed(devices: CapturedDevice[]): {
-  hsl: Hsl;
-  on: boolean;
-  brightness: number | null;
-} {
-  const lit = devices.filter((d) => d.power);
-  const rgbs = lit.map(effectiveRgb).filter((rgb): rgb is [number, number, number] => rgb !== null);
-  if (rgbs.length === 0) return { hsl: WARM_HSL, on: false, brightness: null };
-
-  const sum = rgbs.reduce<[number, number, number]>(
-    (acc, [r, g, b]) => [acc[0] + r, acc[1] + g, acc[2] + b],
-    [0, 0, 0],
-  );
-  const hsl = rgbToHsl([sum[0] / rgbs.length, sum[1] / rgbs.length, sum[2] / rgbs.length]);
-
-  const brightnesses = lit.map((d) => d.brightness).filter((b): b is number => b != null);
-  const brightness = brightnesses.length
-    ? Math.round(brightnesses.reduce((a, b) => a + b, 0) / brightnesses.length)
-    : null;
-
-  return { hsl, on: true, brightness };
-}
 
 /** "3m ago" / "2h ago" / "5d ago" / a plain date past a month. */
 function formatCapturedAt(iso: string): string {
@@ -116,6 +67,10 @@ export function RoomSceneCard({
   const checkingRefs = armDelete && references.isFetching;
   const [lastRestore, setLastRestore] = React.useState<RoomSceneRestoreResult | null>(null);
 
+  const plugs = React.useMemo(
+    () => (detail ?? []).filter((d) => d.kind === "plug"),
+    [detail],
+  );
   const { hsl, on, brightness } = React.useMemo(() => aggregateBleed(detail ?? []), [detail]);
   useDeviceBleed(cardRef, hsl, on, brightness);
 
@@ -186,6 +141,37 @@ export function RoomSceneCard({
             {scene.unknown_count} {scene.unknown_count === 1 ? "device was" : "devices were"} unknown
             at capture — skipped on restore, not guessed
           </p>
+        ) : null}
+
+        {/* Plugs are listed separately and never tint the card: a socket has
+            no colour, and an on plug says nothing about the room's light.
+            A plug captured unreadable reads "unknown", never "off". */}
+        {plugs.length > 0 ? (
+          <ul className="mt-3 space-y-1 border-t border-hairline pt-2.5">
+            {plugs.map((plug) => {
+              const word = plugPowerWordFor(plug.power);
+              return (
+                <li
+                  key={plug.device_id}
+                  className="flex flex-wrap items-center gap-1.5 font-mono text-data leading-snug"
+                >
+                  <Plug size={11} strokeWidth={1.75} aria-hidden className="shrink-0 text-low" />
+                  <span className="min-w-0 break-words text-mid">
+                    <span className="sr-only">plug </span>
+                    {nameOf(plug.device_id)}
+                  </span>
+                  <span
+                    className={cn(
+                      "ml-auto shrink-0 uppercase tracking-caps",
+                      word === "on" ? "text-hi" : word === "off" ? "text-mid" : "text-low",
+                    )}
+                  >
+                    {word}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
         ) : null}
 
         <div className="mt-auto flex items-center gap-2 pt-3">

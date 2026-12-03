@@ -9,6 +9,7 @@ import { DefaultsSection } from "./defaults-section";
 import { DevicesSection } from "./devices-section";
 import { GroupsSection } from "./groups-section";
 import { LocationSection } from "./location-section";
+import { PlugDriversSection } from "./plug-drivers-section";
 
 /* ==================================================================
    Settings — connection health, device registry, groups and config
@@ -42,6 +43,7 @@ export default function SettingsPage() {
         <GroupsSection />
         <DefaultsSection />
         <LocationSection />
+        <PlugDriversSection />
       </motion.div>
     </main>
   );

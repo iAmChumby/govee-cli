@@ -367,6 +367,63 @@ export function useDeviceControls() {
 }
 
 /**
+ * A plug power write. Deliberately NOT optimistic: the route returns the
+ * follow-up read, and the plate/console render exactly that block — a
+ * commanded value is never shown as measured state. The response also
+ * replaces the cached summary so the card does not wait for the next poll.
+ */
+export function usePlugPower() {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+
+  return useMutation({
+    mutationFn: ({ ref, on }: { ref: string; on: boolean }) =>
+      enqueueWrite(ref, () => api.setPlugPower(ref, on)),
+    onSuccess: (detail, { ref }) => {
+      queryClient.setQueryData(["device", ref], detail);
+      queryClient.setQueryData<DeviceSummary[]>(["devices"], (old) =>
+        old?.map((d) =>
+          d.ref === ref
+            ? { ...d, online: detail.online, plug_state: detail.plug_state }
+            : d,
+        ),
+      );
+      const shown = detail.plug_state.on;
+      toast({
+        variant: "ok",
+        title:
+          shown === null
+            ? "Plug command sent"
+            : shown
+              ? "Plug switched on"
+              : "Plug switched off",
+        description: detail.name ?? ref,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["devices"] });
+    },
+    onError: (err) => {
+      // The command changed nothing we can vouch for; drop any stale read
+      // rather than let a pre-attempt "on" stand.
+      void queryClient.invalidateQueries({ queryKey: ["devices"] });
+      toast({
+        variant: "error",
+        title: "Plug command failed",
+        description: errMessage(err),
+      });
+    },
+  });
+}
+
+/** Loaded and failed plug drivers, for Settings. */
+export function usePlugDrivers() {
+  return useQuery({
+    queryKey: ["plug-drivers"],
+    queryFn: api.plugDrivers,
+    staleTime: 60_000,
+  });
+}
+
+/**
  * Fire-and-forget mutations that only invalidate + toast.
  */
 export function useApplyMutation<TResult>(
