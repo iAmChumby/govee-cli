@@ -63,6 +63,22 @@ class _FakeV2:
         return self._devices
 
 
+# The Govee plug settled on real hardware 2026-12-02: an H5083 socket.
+SOCKET_ID = "16:DA:7C:E8:B1:18:F2:9C"
+
+
+def _socket(name: str | None = "Christmas Tree") -> V2Device:
+    return V2Device(
+        sku="H5083",
+        device_id=SOCKET_ID,
+        name=name,
+        type="devices.types.socket",
+        capabilities=[
+            Capability(type="devices.capabilities.on_off", instance="powerSwitch"),
+        ],
+    )
+
+
 @pytest.fixture
 def cloud(monkeypatch: pytest.MonkeyPatch) -> list[V2Device]:
     """Fake the v2 client scan_http constructs; returns the device list so a
@@ -166,6 +182,43 @@ class TestSyncWrites:
         devices = load_config().devices
         assert SHELF in devices
         assert "H9999" in result.output
+
+
+class TestSockets:
+    """Plugs are not lights: scan-http points at `plug scan` and registers none."""
+
+    def test_scan_prints_the_plug_hint_and_not_unsupported(
+        self, cloud: list[V2Device]
+    ) -> None:
+        cloud.append(_socket())
+
+        result = CliRunner().invoke(main, ["scan-http"])
+
+        assert result.exit_code == 0, result.output
+        assert "plug — register with: govee-cli plug scan --sync" in result.output
+        assert SOCKET_ID in result.output
+        assert "unsupported model" not in result.output
+
+    def test_sync_never_registers_a_socket(self, cloud: list[V2Device]) -> None:
+        cloud.append(_socket())
+
+        result = CliRunner().invoke(main, ["scan-http", "--sync"])
+
+        assert result.exit_code == 0, result.output
+        devices = load_config().devices
+        assert SOCKET_ID not in devices
+        assert SHELF in devices
+        assert "Synced 1 device(s) to config." in result.output
+
+    def test_socket_is_not_reported_as_a_skipped_model(
+        self, cloud: list[V2Device]
+    ) -> None:
+        cloud.append(_socket())
+
+        result = CliRunner().invoke(main, ["scan-http", "--sync"])
+
+        assert result.exit_code == 0, result.output
+        assert "Skipped unsupported model(s)" not in result.output
 
 
 class TestSyncMergePreservesLocalState:

@@ -470,7 +470,6 @@ def test_instantiate_constructor_error_names_driver(monkeypatch) -> None:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="built-in drivers are registered in Tasks 6-7")
 def test_builtins_are_entry_points() -> None:
     names = {ep.name for ep in importlib.metadata.entry_points(group=ENTRY_POINT_GROUP)}
     assert {"govee", "tplink-cloud"} <= names

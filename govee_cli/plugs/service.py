@@ -34,14 +34,20 @@ from __future__ import annotations
 import concurrent.futures
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, TypeVar
 
 import structlog
 
 from govee_cli import ledger
 from govee_cli.config import DeviceConfig, GoveeConfig
-from govee_cli.plugs.driver import DriverError, PlugDriver, PlugRef, PlugState
+from govee_cli.plugs.driver import (
+    DiscoveredPlug,
+    DriverError,
+    PlugDriver,
+    PlugRef,
+    PlugState,
+)
 from govee_cli.plugs.registry import DriverRegistry, instantiate
 
 logger = structlog.get_logger(__name__)
@@ -208,6 +214,48 @@ def resolve_plug(cfg: GoveeConfig, ref: str | None) -> PlugTarget | None:
             options=device.driver_options,
         ),
     )
+
+
+def merge_discovered(cfg: GoveeConfig, found: DiscoveredPlug, driver: str) -> bool:
+    """Merge one discovered plug into ``cfg``, returning True iff it changed.
+
+    Discovery yields candidates; this is the rule that turns one into a device
+    or refreshes an existing entry, and it mirrors ``scan_http``'s cloud merge:
+    the account owns the name and model, the user owns everything else.
+
+    - A new key becomes a ``kind == "plug"`` entry with this driver and a
+      **copy** of the discovered options, so a caller mutating its own dict
+      cannot change the config behind it.
+    - An existing plug keeps its ``driver``, its ``driver_options`` and every
+      other field (calibration, static MAC, groups). A plug renamed in the
+      Govee app and rescanned updates its name in place; an empty discovered
+      name never erases the local one.
+    - An existing **light** is refused and left untouched: a cloud id collision
+      between a light and a socket is not something discovery may resolve by
+      rewriting the user's light into a plug.
+    """
+    key = found.device_id
+    existing = cfg.devices.get(key)
+
+    if existing is None:
+        cfg.devices[key] = DeviceConfig(
+            model=found.model,
+            name=found.name or None,
+            kind="plug",
+            driver=driver,
+            driver_options=dict(found.options),
+        )
+        return True
+
+    if existing.kind == "light":
+        return False
+
+    name = found.name if found.name and found.name.strip() else existing.name
+    if existing.name == name and existing.model == found.model:
+        return False
+
+    cfg.devices[key] = replace(existing, name=name, model=found.model)
+    return True
 
 
 class PlugService:

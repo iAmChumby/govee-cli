@@ -7,6 +7,7 @@ import click
 from govee_cli.config import DeviceConfig, load_config, save_config
 from govee_cli.devices import SUPPORTED_DEVICES
 from govee_cli.http_v2 import GoveeHTTPv2, GoveeV2Error
+from govee_cli.plugs.drivers.govee import SOCKET_TYPE
 from govee_cli.transport import transport_for
 
 # Govee returns saved app groups alongside real devices. They are not
@@ -69,6 +70,13 @@ def command(ctx: click.Context, sync: bool) -> None:
     click.echo(f"\nFound {len(real)} device(s):\n")
     unsupported = []
     for d in real:
+        if (d.type or "") == SOCKET_TYPE:
+            # A socket is a plug, not an unsupported light. Registering it here
+            # would put a MAC-shaped cloud id on the light path; `plug scan`
+            # writes it with kind="plug" and the driver that owns it.
+            click.echo(f"  {d.device_id}  {d.name or '(no name)'}  [{d.sku}]")
+            click.echo("    plug — register with: govee-cli plug scan --sync")
+            continue
         supported = d.sku.upper() in SUPPORTED_DEVICES
         marker = "" if supported else "  (unsupported model — not registered)"
         click.echo(f"  {d.device_id}  {d.name or '(no name)'}  [{d.sku}]{marker}")
@@ -87,6 +95,8 @@ def command(ctx: click.Context, sync: bool) -> None:
     cfg = load_config()
     synced = 0
     for d in real:
+        if (d.type or "") == SOCKET_TYPE:
+            continue
         if d.sku.upper() not in SUPPORTED_DEVICES:
             continue
         device_id = d.device_id.upper()
