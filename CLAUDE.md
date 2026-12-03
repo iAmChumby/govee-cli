@@ -470,15 +470,64 @@ emitted rule order decides. Put visibility on a wrapper. This cost a round: the
 
 ### Anything that writes to `~/.config/govee-cli/` needs a test redirect
 
-`tests/conftest.py` redirects the ledger, the meter, room scenes, config,
-`schedule.json`, `schedule-state.json` and the scheduler owner files (and sets
+`tests/conftest.py` redirects the ledger, the meter, room scenes, config (and
+its `config.json.bak`), `schedule.json`, `schedule-state.json`, the scheduler
+owner files, and the plug files `secrets.json`, `drivers/` and `driver-state/` (and sets
 HOME/USERPROFILE to tmp); `mock.py`'s `install()` does the same for the sidecar. Add a new state file and you must add
 it to both, or the test suite silently rewrites what the running console
 displays. This has now bitten twice — first the ledger, then the meter, where
 test runs wrote fabricated 429s into the one signal the budget readout treats as
 ground truth.
 
+### Plugs are devices with `kind: "plug"`, driven through drivers
+
+A config entry has `kind` (`light` default, `plug`), and a plug carries `driver`
+and `driver_options`. Plugs never enter the light path: they resolve to a
+`PlugTarget` (`govee_cli/plugs/service.py`), and **every** driver call goes
+through `PlugService` — CLI (`govee-cli plug ...`, kind-aware `power`), sidecar,
+groups, room scenes and native rules alike. Light commands on a plug fail fast
+with `"<name>" is a plug; it only supports power.`
+
+- **Drivers** load from one entry-point group, `govee_cli.plug_drivers` (the
+  built-ins `govee` and `tplink-cloud` are registered there too, so the
+  extension path is exercised on every run), plus drop-ins in
+  `~/.config/govee-cli/drivers/*.py` (refused on POSIX if group/world-writable
+  or not owned by you). A driver that fails to load is listed with its reason
+  (`govee-cli plug drivers`, `GET /api/v1/plugs/drivers`) and its plugs read
+  `driver failed to load: <reason>`, never off. Writing one: `docs/plug-drivers.md`.
+- **The unknown rule, again.** A driver error, a timeout or `on=None` is
+  `unknown` in every surface. The ledger's last commanded power is shown only
+  as `last commanded <on|off> at HH:MM`, labelled as an assumption.
+- **Deadlines and isolation.** Each call runs on its driver's own pool under
+  `plug_drivers.<name>.timeout_s` (default 10s); a fifth concurrent call per
+  driver fails fast as `driver busy`. A readback that contradicts the command
+  is re-read after 1.5/2.5/3s before it is believed (the Govee cloud took ~4s
+  to settle in the 2026-12-02 spike). A scheduled firing whose readback still
+  contradicts the command is recorded as `error`.
+- **Never BLE.** Govee plug ids are MAC-shaped. `resolve_target` refuses a
+  configured plug before any transport logic, groups partition by kind before
+  `transport_for`, and an *unregistered* 8-octet cloud id is refused by both
+  the CLI and the sidecar instead of being cut down to a BLE address.
+- **`scan-http` is read-only by default** and only `--sync` writes; sync merges
+  into existing entries (preserving every other field) and never registers a
+  socket. Plugs register with `govee-cli plug scan --sync` or `plug add`.
+  `save_config` keeps one rolling `config.json.bak`.
+- **Secrets** live in `~/.config/govee-cli/secrets.json` (0600), keyed by
+  driver, set with `govee-cli plug secret set <driver> <key>`; env override
+  `GOVEE_CLI_SECRET_<DRIVER>_<KEY>`. Never in `config.json`.
+- **Mock mode** registers fake drivers (`mock`, `mock-slow`, and a `broken`
+  drop-in that fails at import) and seeds a plug in every state the UI shows;
+  it never loads real drivers or entry points.
+
 ---
+
+## Device Notes (H5083 — Govee smart plug "Christmas Tree")
+
+- **Cloud device ID**: `16:DA:7C:E8:B1:18:F2:9C`; cloud `type`
+  `devices.types.socket`; capability `powerSwitch` only. Driver `govee`.
+- `/device/state` returns `{'online': bool, 'powerSwitch': 0|1}`; readback was
+  confirmed truthful both ways against the physical relay on 2026-12-02.
+- The second plug of the 2-pack is unpaired; `plug scan` picks it up later.
 
 ## Device Notes (H6056)
 
@@ -540,7 +589,7 @@ ground truth.
   H6008 rejects those instances with 400. The CLI refuses them locally without spending a request.
 - **BLE**: 0x33 protocol presumed dead on this generation (see H6008). Cloud v2 only.
 - A **second H6004 exists** but is not yet paired; pair it in the app, then re-run
-  `govee-cli scan-http` to register.
+  `govee-cli scan-http --sync` to register.
 - One bulb currently sits in **Lamp Front's socket** while the lamp is rebuilt — Lamp
   Front (H6008 `82:1F:...`) is offline by consequence, and group commands targeting it
   will error until bulb placement is settled.
@@ -614,7 +663,8 @@ is read-only. Then start simple and verify each step:
 
 ```bash
 source .venv/bin/activate
-govee-cli scan-http                          # register devices from the cloud
+govee-cli scan-http                          # read-only: list what the cloud sees
+govee-cli scan-http --sync                   # register lights (writes config.json)
 govee-cli info --device "Light Bars"         # read-only: transport + capabilities
 govee-cli state --device "Light Bars"        # read-only: current state
 
