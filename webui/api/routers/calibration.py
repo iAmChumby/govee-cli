@@ -63,7 +63,7 @@ def _require_registered(ref: str, cfg: Any) -> None:
     target = resolve_ref(cfg, ref)
     if target.device_cfg is None:
         raise conflict(
-            f"Device '{ref}' is not registered. Run `govee-cli scan-http` "
+            f"Device '{ref}' is not registered. Run `govee-cli scan-http --sync` "
             f"to add it before calibrating."
         )
 

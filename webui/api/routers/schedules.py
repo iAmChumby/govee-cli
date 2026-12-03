@@ -270,7 +270,7 @@ def _check_targets(body: ScheduleWriteRequest) -> None:
             resolve_device_ref(get_config(), body.device)
         except Exception as e:
             raise not_found(
-                f"Device '{body.device}' not found: {e}. Run `govee-cli scan-http`."
+                f"Device '{body.device}' not found: {e}. Run `govee-cli scan-http --sync`."
             ) from e
     if body.room_scene is not None and body.room_scene.strip():
         if body.room_scene not in room_scenes.list_scenes():

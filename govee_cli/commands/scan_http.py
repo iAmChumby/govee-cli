@@ -79,7 +79,7 @@ def command(ctx: click.Context, sync: bool) -> None:
 
     if not sync:
         click.echo(
-            "\nRead-only scan: nothing written to config. "
+            "\nRead-only scan: no devices registered. "
             "Re-run with --sync to register these devices."
         )
         return
