@@ -149,7 +149,7 @@ def test_non_zero_exit_raises_with_code_and_stderr() -> None:
         driver.turn_off(plug)
 
     message = str(excinfo.value)
-    assert "3" in message
+    assert "exited 3" in message
     assert "no such device" in message
 
 

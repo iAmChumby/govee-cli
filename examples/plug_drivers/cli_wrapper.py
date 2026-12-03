@@ -2,10 +2,14 @@
 
 Copy this file into ``~/.config/govee-cli/drivers/cli_wrapper.py`` (or install
 it as a package and register it under the ``govee_cli.plug_drivers`` entry-point
-group) and configure a plug like this::
+group), then add the plug::
 
-    govee-cli plug add --driver cli-wrapper --id shed-plug --name "Shed Plug" \\
-        --option 'argv_on=["kasa", "--host", "10.0.0.9", "on"]' ...
+    govee-cli plug add --driver cli-wrapper --id shed-plug --name "Shed Plug"
+
+``--option`` stores plain strings and this driver needs lists, so set
+``argv_on``/``argv_off``/``argv_state``/``on_pattern`` by editing the plug's
+``driver_options`` in ``~/.config/govee-cli/config.json`` (docs/plug-drivers.md
+walks through it).
 
 Every command is a **list of arguments**, run without a shell. govee-cli itself
 never executes commands from config; this file is user code that has chosen to
