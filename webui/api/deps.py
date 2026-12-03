@@ -24,7 +24,15 @@ from govee_cli import ledger
 from govee_cli.config import DeviceConfig, GoveeConfig, load_config, resolve_device_ref
 from govee_cli.exceptions import DeviceNotConfigured
 from govee_cli.http_v2 import DIYScene, Scene, V2Device
-from govee_cli.transport import BLE, CLOUD_V1, CLOUD_V2, ModelSpec, get_spec, resolve_target
+from govee_cli.transport import (
+    BLE,
+    CLOUD_V1,
+    CLOUD_V2,
+    ModelSpec,
+    PlugNotLightError,
+    get_spec,
+    resolve_target,
+)
 
 from .errors import bad_request, conflict, not_found
 
@@ -268,6 +276,10 @@ def resolve_ref(cfg: GoveeConfig, ref: str | None) -> Resolved:
         raise not_found(str(e)) from e
     try:
         device_id, model, transport = resolve_target(cfg, ref)
+    except PlugNotLightError as e:
+        # A configured plug reached a light route: bad input for that route,
+        # not a missing device and not a routing misconfiguration.
+        raise bad_request(str(e)) from e
     except click.ClickException as e:
         # resolve_target's only failure is a cloud model registered under a
         # 6-octet BLE MAC — a routing misconfiguration, not a missing device.
