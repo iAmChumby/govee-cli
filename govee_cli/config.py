@@ -392,7 +392,9 @@ def load_config() -> GoveeConfig:
                 raise ValueError(f"plug '{key}' has no driver")
             driver_options = dict(device_data.get("driver_options") or {})
         else:
-            _validate_device_id(key)
+            # Light keys are not validated at load: base main never did, and a
+            # stricter load would turn one odd key into a CLI-wide outage
+            # (wake-ramp included). Writers validate instead.
             driver = None
             driver_options = {}
             if model:  # Only validate if model is provided

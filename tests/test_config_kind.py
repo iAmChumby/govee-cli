@@ -162,11 +162,11 @@ class TestValidation:
         assert device.kind == "plug"
         assert device.driver == "govee"
 
-    def test_light_with_invalid_device_id_is_rejected_on_load(self, config_path) -> None:
+    def test_light_key_is_not_validated_on_load(self, config_path) -> None:
+        # Unchanged from main: an odd light key must not make every command fail.
         _write_config(config_path, {"not-a-device": {"model": "H6056"}})
 
-        with pytest.raises(InvalidMACAddress):
-            load_config()
+        assert load_config().devices["NOT-A-DEVICE"].kind == "light"
 
 
 class TestKeyCase:
