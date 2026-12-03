@@ -434,7 +434,7 @@ def load_config() -> GoveeConfig:
         location_name=raw.get("location_name"),
         groups=raw.get("groups", {}),
         devices=devices,
-        plug_drivers=raw.get("plug_drivers", {}),
+        plug_drivers=dict(raw.get("plug_drivers") or {}),
     )
 
 
@@ -481,6 +481,10 @@ def save_config(config: GoveeConfig) -> None:
             ),
         }
         if device.kind == "plug":
+            if not device.driver:
+                # load_config refuses a driverless plug, and it runs on every
+                # command: never write a file it cannot read back.
+                raise ValueError(f"plug '{key}' has no driver")
             entry["kind"] = "plug"
             entry["driver"] = device.driver
             if device.driver_options:

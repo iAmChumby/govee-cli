@@ -252,3 +252,13 @@ class TestLightEntriesUnchanged:
         after = config_path.read_text()
 
         assert after == before
+
+
+def test_save_refuses_a_driverless_plug(config_path) -> None:
+    """A file load_config would refuse must never be written."""
+    from govee_cli.config import DeviceConfig, GoveeConfig, save_config
+
+    cfg = GoveeConfig()
+    cfg.devices["tplink-cloud:X"] = DeviceConfig(model="HS103", kind="plug", driver=None)
+    with pytest.raises(ValueError, match="has no driver"):
+        save_config(cfg)
