@@ -307,3 +307,37 @@ def test_openapi_includes_plug_state(client: TestClient) -> None:
     assert "plug_state" in document
     assert "assumed_from_ledger" in document
     assert "/api/v1/plugs/drivers" in document
+
+
+def test_five_plugs_on_one_driver_never_read_as_busy(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list bounds each driver to the service's four in-flight calls."""
+    from dataclasses import replace
+
+    from govee_cli.config import DeviceConfig, load_config, save_config
+
+    cfg = load_config()
+    before = replace(cfg, devices=dict(cfg.devices))
+    cfg.devices["mock:plug-extra"] = DeviceConfig(
+        model="MOCK", name="Mock Plug Extra", kind="plug", driver="mock"
+    )
+    save_config(cfg)
+
+    original = mock_mod.MockPlugDriver.get_state
+
+    def slow_get_state(self, plug):  # type: ignore[no-untyped-def]
+        time.sleep(0.3)  # long enough that every read overlaps
+        return original(self, plug)
+
+    monkeypatch.setattr(mock_mod.MockPlugDriver, "get_state", slow_get_state)
+    try:
+        on_mock = [
+            d for d in devices(client)["devices"]
+            if d.get("kind") == "plug" and d.get("driver") == "mock"
+        ]
+        assert len(on_mock) >= 5
+        details = [d["plug_state"]["detail"] or "" for d in on_mock]
+        assert not any("driver busy" in x for x in details), details
+    finally:
+        save_config(before)

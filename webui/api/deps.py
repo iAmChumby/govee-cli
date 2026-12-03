@@ -606,11 +606,22 @@ async def read_plug_states(
     if not pending:
         return shown
 
+    # The service refuses a fifth simultaneous call per driver ("driver
+    # busy"), so a list with five plugs on one driver would report one of
+    # them busy on every uncached poll. Bound each driver's reads instead.
+    from govee_cli.plugs.service import MAX_INFLIGHT_PER_DRIVER
+
+    gates: dict[str, asyncio.Semaphore] = {}
+
+    async def read(target: PlugTarget) -> dict[str, Any]:
+        gate = gates.setdefault(
+            target.config.driver or "", asyncio.Semaphore(MAX_INFLIGHT_PER_DRIVER)
+        )
+        async with gate:
+            return await asyncio.to_thread(plug_state_block, registry, service, target)
+
     results = await asyncio.gather(
-        *(
-            asyncio.to_thread(plug_state_block, registry, service, target)
-            for target in pending
-        ),
+        *(read(target) for target in pending),
         return_exceptions=True,
     )
     for target, result in zip(pending, results, strict=True):
@@ -652,8 +663,13 @@ def _plug_registry_sync(request: Request) -> DriverRegistry:
 
     if request.app.state.settings.mock and plug_cmd.get_registry is real_get_registry:
         registry = getattr(request.app.state, "mock_plug_registry", None)
-        if registry is not None:
-            return cast(DriverRegistry, registry)
+        if registry is None:
+            # Never fall through to the real registry: build mock's own, which
+            # discovers with eps=[] and so can never import a real driver.
+            from webui.api import mock as mock_mod
+
+            registry = mock_mod.install_plug_registry()
+        return cast(DriverRegistry, registry)
     return plug_cmd.get_registry()
 
 
