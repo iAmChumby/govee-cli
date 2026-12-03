@@ -1,4 +1,9 @@
-import type { AuthoredDeviceInput, CapturedDevice, DeviceSummary } from "@/lib/api";
+import type {
+  AuthoredDeviceInput,
+  CapturedDevice,
+  DeviceKind,
+  DeviceSummary,
+} from "@/lib/api";
 
 /* ==================================================================
    Pure logic behind the authored room-scene editor (issue #2, G7).
@@ -46,6 +51,8 @@ export function rangeFor(model: string | null | undefined): TempRange {
 export interface Draft {
   /** DeviceSummary.id: the cloud id room scenes store as `device_id`. */
   id: string;
+  /** A plug row stores power only; every light field below is unused. */
+  kind: DeviceKind;
   model: string | null;
   power: boolean;
   brightness: number;
@@ -58,10 +65,13 @@ export interface Draft {
 }
 
 /** Neutral defaults on include. NEVER read from reported device state. */
-export function defaultDraft(device: Pick<DeviceSummary, "id" | "model">): Draft {
+export function defaultDraft(
+  device: Pick<DeviceSummary, "id" | "model" | "kind">,
+): Draft {
   const range = rangeFor(device.model);
   return {
     id: device.id,
+    kind: device.kind === "plug" ? "plug" : "light",
     model: device.model,
     power: true,
     brightness: 50,
@@ -97,6 +107,12 @@ export function draftFromScene(device: CapturedDevice): Draft {
   const base = defaultDraft({ id: device.device_id, model: device.model });
   const range = rangeFor(device.model);
   const brightness = clamp(Math.round(device.brightness ?? 50), 1, 100);
+  if (device.kind === "plug") {
+    // Only authored scenes are editable, and the server requires a bool on
+    // every authored plug row. A captured scene (whose plug power may be
+    // null) is never opened in this editor.
+    return { ...base, kind: "plug", power: device.power === true };
+  }
   if (device.mode === "off" || !device.power) {
     return { ...base, power: false, brightness };
   }
@@ -128,6 +144,7 @@ export function draftFromScene(device: CapturedDevice): Draft {
 
 /** First reason a draft cannot be saved, or null. */
 export function draftProblem(d: Draft, label: string): string | null {
+  if (d.kind === "plug") return null;
   if (!d.power) return null;
   if (d.mode === "colour" && !d.color) return `pick a colour for ${label}`;
   if (d.mode === "diy" && (d.diyValue === null || !d.diyName)) {
@@ -137,6 +154,11 @@ export function draftProblem(d: Draft, label: string): string | null {
 }
 
 export function toInput(d: Draft): AuthoredDeviceInput {
+  if (d.kind === "plug") {
+    // The server's plug shape is exactly these two fields; carrying any
+    // light field is rejected rather than ignored.
+    return { device: d.id, power: d.power };
+  }
   if (!d.power) {
     return { device_id: d.id, power: false, brightness: d.brightness, mode: null };
   }

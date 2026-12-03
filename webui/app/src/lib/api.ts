@@ -7,7 +7,43 @@
  * toast `err.message` directly.
  */
 
-export type Transport = "cloud-v1" | "cloud-v2" | "ble";
+export type Transport = "cloud-v1" | "cloud-v2" | "ble" | "plug";
+
+/** Smart plugs entered the config registry with `kind: "plug"`. A sidecar
+ *  older than that release omits the field, and every reader must treat the
+ *  absence as a light — never as a plug. */
+export type DeviceKind = "light" | "plug";
+
+/** `GET /devices`'s plug state block. `on` is `null` when the driver could
+ *  not tell; `assumed_from_ledger` means `on` is the last value this machine
+ *  *commanded*, with `ledger_at` saying when. That is not measured state and
+ *  no surface may render it as such. */
+export interface PlugState {
+  on: boolean | null;
+  online: boolean | null;
+  detail: string | null;
+  assumed_from_ledger: boolean;
+  ledger_at: string | null;
+}
+
+/** One loaded plug driver from `GET /plugs/drivers`. */
+export interface PlugDriver {
+  name: string;
+  source: string;
+  api_version: number;
+}
+
+/** A driver source that did not load; `name` is null if it never got that far. */
+export interface FailedPlugDriver {
+  source: string;
+  name: string | null;
+  error: string;
+}
+
+export interface PlugDrivers {
+  loaded: PlugDriver[];
+  failed: FailedPlugDriver[];
+}
 
 export interface LightColor {
   hex: string;
@@ -73,6 +109,12 @@ export interface DeviceState {
   id: string;
   model: string | null;
   name: string | null;
+  /** "plug" only on a smart-plugs sidecar; absent means light. */
+  kind?: DeviceKind;
+  /** Plug rows only: the configured driver name. */
+  driver?: string | null;
+  /** Plug rows only. A light leaves this null/absent. */
+  plug_state?: PlugState | null;
   transport: Transport;
   online: boolean | null;
   power: boolean | null;
@@ -88,6 +130,12 @@ export interface DeviceSummary {
   id: string;
   model: string | null;
   name: string | null;
+  /** "plug" only on a smart-plugs sidecar; absent means light. */
+  kind?: DeviceKind;
+  /** Plug rows only: the configured driver name. */
+  driver?: string | null;
+  /** Plug rows only. The provenance-carrying state block; a light's is null. */
+  plug_state?: PlugState | null;
   transport: Transport;
   online: boolean | null;
   power: boolean | null;
@@ -110,6 +158,15 @@ export interface DeviceSummary {
    * nothing. Guard with a truthiness check, never `!== null` alone.
    */
   active?: ActiveMode | null;
+}
+
+/** A plug's single-device shape (`GET /devices/{ref}/state` and the PUT
+ *  responses). `capabilities` is null because a plug has no light transport
+ *  to describe; a fabricated all-false block would claim one. */
+export interface PlugDetail extends DeviceSummary {
+  kind: "plug";
+  plug_state: PlugState;
+  capabilities?: null;
 }
 
 /** WEBUI_V3_SPEC.md §6.5 — replaces the old flat `scheduler: boolean`.
@@ -436,13 +493,17 @@ export interface MeterSnapshot {
 export interface CapturedDevice {
   device_id: string;
   model: string | null;
-  power: boolean;
+  /** A captured plug states only its power; `null` means it was unreadable
+   *  at capture and is skipped on restore, never guessed. */
+  power: boolean | null;
   brightness: number | null;
   color: [number, number, number] | null;
   color_temp_k: number | null;
   mode: ActiveModeKind;
   label: string | null;
   payload: Record<string, unknown> | null;
+  /** Files written before smart plugs have no `kind` and load as light. */
+  kind?: DeviceKind;
 }
 
 /** `GET /rooms` list item. Carries the full capture, not just counts: room
@@ -480,8 +541,12 @@ export interface RoomSceneRestoreStepResult {
   notes?: string[];
 }
 
-/** Issue #2, G7: one device row in a hand-authored room scene. */
-export interface AuthoredDeviceInput {
+/** Issue #2, G7: one device row in a hand-authored room scene.
+ *
+ *  A light row uses `device_id`; a plug row uses `device` and `power` only —
+ *  a plug has no brightness, colour, temperature or scene to store, and the
+ *  server rejects a plug entry carrying any light field. */
+export interface AuthoredLightInput {
   device_id: string;
   power: boolean;
   brightness: number;
@@ -491,6 +556,13 @@ export interface AuthoredDeviceInput {
   diy_value?: number | null;
   diy_name?: string | null;
 }
+
+export interface AuthoredPlugInput {
+  device: string;
+  power: boolean;
+}
+
+export type AuthoredDeviceInput = AuthoredLightInput | AuthoredPlugInput;
 
 export interface RoomSceneReferences {
   name: string;
@@ -589,6 +661,13 @@ export const api = {
 
   setPower: (ref: string, on: boolean) =>
     put<DeviceState>(`/devices/${encodeURIComponent(ref)}/power`, { on }),
+
+  /** The same route as `setPower`, typed for a plug's response (a summary
+   *  carrying `plug_state`, not a light's `DeviceState`). */
+  setPlugPower: (ref: string, on: boolean) =>
+    put<PlugDetail>(`/devices/${encodeURIComponent(ref)}/power`, { on }),
+
+  plugDrivers: () => request<PlugDrivers>("/plugs/drivers"),
 
   setBrightness: (ref: string, value: number) =>
     put<DeviceState>(`/devices/${encodeURIComponent(ref)}/brightness`, { value }),

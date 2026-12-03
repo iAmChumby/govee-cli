@@ -11,6 +11,7 @@ import { useDeviceState } from "@/lib/queries";
 import { ApiError } from "@/lib/api";
 import { panelIn, staggerParent } from "@/lib/motion";
 import { ControlDeck } from "./control-deck";
+import { PlugConsole } from "./plug-console";
 
 /* ==================================================================
    /device/[ref] — Device console (WEBUI_SPEC §5.3).
@@ -112,6 +113,10 @@ function DeviceConsoleContent({ ref }: { ref: string }) {
             }
             onRetry={() => void state.refetch()}
           />
+        ) : state.data.kind === "plug" ? (
+          // No LampStage on this branch: a plug is not a lamp and must never
+          // reach the shared WebGL renderer.
+          <PlugConsole refId={ref} device={state.data} />
         ) : (
           <motion.div
             variants={staggerParent}

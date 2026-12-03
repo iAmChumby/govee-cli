@@ -16,7 +16,21 @@ if TYPE_CHECKING:
     from govee_cli.http_v2 import GoveeHTTPv2
 
 from govee_cli.config import GoveeConfig, load_config
-from govee_cli.transport import CLOUD_V2, ModelSpec, get_spec, resolve_target
+from govee_cli.transport import (
+    CLOUD_V2,
+    ModelSpec,
+    PlugNotLightError,
+    get_spec,
+    resolve_target,
+)
+
+
+class NotALightError(click.ClickException):
+    """A light-only command was aimed at a configured plug.
+
+    A ``ClickException`` so Click renders it as a plain error, not a traceback;
+    the message names the plug and says what it does support.
+    """
 
 
 class Target:
@@ -71,7 +85,7 @@ class Target:
         if not self.model:
             raise click.ClickException(
                 f"Device '{self.device_id}' has no model recorded. "
-                f"Run `govee-cli scan-http` to refresh the registry."
+                f"Run `govee-cli scan-http --sync` to refresh the registry."
             )
         return self.model
 
@@ -89,7 +103,10 @@ def resolve(ctx: click.Context, device_ref: str | None) -> Target:
     cfg = load_config()
     if device_ref is None and ctx.obj:
         device_ref = ctx.obj.get("default_mac")
-    device_id, model, transport = resolve_target(cfg, device_ref)
+    try:
+        device_id, model, transport = resolve_target(cfg, device_ref)
+    except PlugNotLightError as e:
+        raise NotALightError(str(e)) from e
     return Target(device_id, model, transport, cfg)
 
 

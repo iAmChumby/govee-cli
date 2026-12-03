@@ -20,6 +20,11 @@ touches the real devices or the running production services.
 Default checks always run. ``--owner-states`` and ``--no-location`` ADD passes
 after them, each restarting only the scratch sidecar; they never replace a check.
 
+Plugs are part of the default pass: every mock plug is shot on the dashboard and
+on its own console at both viewports and both themes, and each detail page is
+asserted on its state word and provenance sentence — a null state may never
+render as "off", and an unknown plug must offer both actions.
+
 What fails the run (exit 1): console errors, a missing page or locator, a text
 assertion that is absent, a horizontal overflow, the motion check, and the
 no-location assertions. What never fails the run: the 390x844 measurement pass.
@@ -34,10 +39,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import signal
 import pathlib
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -45,6 +50,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 APP = REPO / "webui" / "app"
@@ -100,6 +106,28 @@ IGNORED_CONSOLE = (
     "Download the React DevTools",
     "favicon.ico",
 )
+
+# The mock plugs `webui/api/mock.py` seeds, one per state the UI distinguishes.
+# (name, screenshot slug, the state word its detail page must show).
+MOCK_PLUGS = (
+    ("Mock Plug On", "plug-on", "on"),
+    ("Mock Plug Off", "plug-off", "off"),
+    ("Mock Plug Unknown", "plug-unknown", "unknown"),
+    ("Mock Plug Offline", "plug-offline", "unknown"),
+    ("Mock Plug Slow", "plug-slow", "unknown"),
+    ("Mock Plug Orphan", "plug-orphan", "unknown"),
+)
+
+# The provenance sentence each plug's detail page must carry. A plug that could
+# not be read must say so; "off" is the one word it may never show for null.
+PLUG_DETAIL_TEXT = {
+    "plug-on": "state measured",
+    "plug-off": "state measured",
+    "plug-unknown": "state unknown — state unreadable",
+    "plug-offline": "offline",
+    "plug-slow": "state unknown — timed out",
+    "plug-orphan": "state unknown — driver failed to load",
+}
 
 _HHMM = re.compile(r"\b\d{1,2}:\d{2}\b")
 
@@ -659,6 +687,80 @@ class Checker:
                 self.check_overflow(page, f"desktop {theme}:{name}")
             ctx.close()
 
+    # -- plugs -----------------------------------------------------------------
+
+    def plug_pass(self) -> None:
+        """Every mock plug, on the dashboard and on its own console.
+
+        Both viewports and both themes, because the plate is a new surface and
+        the caption is the one string that must survive every width. The
+        dashboard shot is per plug (scrolled into view) as well as one overview,
+        so the controller can compare one card at a time.
+        """
+        for theme in ("dark", "light"):
+            for vp in ("phone", "desktop"):
+                ctx, page = self.new_page(theme, vp)
+                tag = f"plug-{theme}-{vp}"
+                self.where = tag
+                self.goto(page, "/")
+                self.shot(page, f"{tag}-dashboard.png")
+
+                for i, (name, slug, word) in enumerate(MOCK_PLUGS):
+                    href = "/device/" + quote(name)
+                    if i:
+                        # The previous plug's detail page is still loaded.
+                        self.goto(page, "/")
+                    # Scope to the dashboard itself: the desktop rail also
+                    # carries a link with this name, and scrolling that one
+                    # into view would shoot the rail, not the plate.
+                    link = page.locator("main").get_by_role(
+                        "link", name=name, exact=True
+                    ).first
+                    if link.count() == 0:
+                        self.fail(f"{tag}: no dashboard link for {name}")
+                        continue
+                    link.scroll_into_view_if_needed()
+                    page.wait_for_timeout(250)
+                    self.shot(page, f"{tag}-dashboard-{slug}.png")
+
+                    self.goto(page, href)
+                    self.shot(page, f"{tag}-detail-{slug}.png")
+
+                    state = page.locator("[data-plug-state]").first
+                    if not self.visible(state, f"{tag}: {name} state word"):
+                        continue
+                    shown = (state.inner_text() or "").strip().lower()
+                    if shown != word:
+                        self.fail(
+                            f"{tag}: {name} shows state {shown!r}, expected {word!r}"
+                        )
+
+                    body = page.evaluate("() => document.body.innerText").lower()
+                    needle = PLUG_DETAIL_TEXT[slug]
+                    if needle not in body:
+                        self.fail(f"{tag}: {name} detail does not show {needle!r}")
+
+                    if word in ("on", "off"):
+                        switch = page.get_by_role("switch", name=f"Power {name}")
+                        if switch.count() == 0:
+                            self.fail(f"{tag}: {name} has no power switch")
+                        else:
+                            checked = switch.first.get_attribute("aria-checked")
+                            if checked != ("true" if word == "on" else "false"):
+                                self.fail(
+                                    f"{tag}: {name} switch aria-checked={checked!r} "
+                                    f"for a measured {word}"
+                                )
+                    else:
+                        # Unknown state offers BOTH actions; inferring the
+                        # opposite of an unknown state is the bug this checks.
+                        for action in ("turn on", "turn off"):
+                            if page.get_by_role("button", name=action).count() == 0:
+                                self.fail(
+                                    f"{tag}: {name} (unknown) offers no {action!r} action"
+                                )
+                ctx.close()
+
     # -- interaction shots ----------------------------------------------------
 
     def interaction_pass(self) -> None:
@@ -673,6 +775,7 @@ class Checker:
                 self._rooms_authored_editor(page, tag)
                 self._rooms_new_scene(page, tag)
                 self._settings_location(page, tag)
+                self._settings_drivers(page, tag)
                 ctx.close()
 
     def _schedules_add_dialog(self, page, tag: str) -> None:
@@ -735,6 +838,26 @@ class Checker:
             # Viewport shot, not full_page: the app frame scrolls inside itself,
             # so full_page only captures the first viewport.
             self.shot(page, f"{tag}-settings-location.png")
+
+    def _settings_drivers(self, page, tag: str) -> None:
+        """The plug drivers list: loaded and failed, failure reason verbatim."""
+        self.goto(page, "/settings")
+        anchor = page.get_by_text(re.compile(r"^plug drivers$", re.I))
+        if not self.visible(anchor, f"[{tag}] 'plug drivers' section on /settings"):
+            return
+        # Scroll the first loaded row into view, not just the section title:
+        # the point of the shot is the rows and the failed driver's reason.
+        row = page.get_by_text("mock (webui fixture)", exact=False).first
+        if row.count() > 0:
+            row.scroll_into_view_if_needed()
+        else:
+            anchor.first.scroll_into_view_if_needed()
+        page.wait_for_timeout(500)
+        self.shot(page, f"{tag}-settings-plug-drivers.png")
+        text = page.evaluate("() => document.body.innerText").lower()
+        for needle in ("mock (webui fixture)", "mock drop-in raises at import"):
+            if needle not in text:
+                self.fail(f"[{tag}] /settings plug drivers does not show {needle!r}")
 
     # -- measurement (findings, never a failure) --------------------------------
 
@@ -849,6 +972,7 @@ class Checker:
     def run(self, extras: set[str]) -> None:
         self.phone_pass(self.base, self.shots)
         self.desktop_pass()
+        self.plug_pass()
         self.interaction_pass()
         self.measure_pass()
         if "owner-states" in extras:

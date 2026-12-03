@@ -35,7 +35,7 @@ from govee_cli import (  # noqa: E402
 from govee_cli.room_scenes import CapturedDevice  # noqa: E402
 from webui.api.deps import Settings, TTLCache, WriteEcho  # noqa: E402
 from webui.api.errors import install_error_handlers  # noqa: E402
-from webui.api.mock import MOCK_DEVICES, MockV2  # noqa: E402
+from webui.api.mock import MOCK_DEVICES, MOCK_PLUGS, MockV2  # noqa: E402
 from webui.api.mock import install as install_mock  # noqa: E402
 from webui.api.mock import uninstall as uninstall_mock  # noqa: E402
 from webui.api.routers import rooms  # noqa: E402
@@ -92,15 +92,21 @@ class TestCapture:
         resp = client.post("/api/v1/rooms", json={"name": "Fresh"})
         assert resp.status_code == 200
         body = resp.json()
-        assert body["device_count"] == len(MOCK_DEVICES)
-        # No ledger entries exist yet in a fresh mock — every device is unknown.
-        assert body["unknown_count"] == len(MOCK_DEVICES)
-        assert set(body["unknown"]) == {"Light Bars", "Shelf Lamp", "Bulb"}
+        # Lights and the mock's seeded plugs are both registered devices.
+        total = len(MOCK_DEVICES) + len(MOCK_PLUGS)
+        assert body["device_count"] == total
+        # No ledger entries exist yet: every light is unknown. Seeded plugs
+        # report what their fake driver can (some unknown, some live), so
+        # assert on the lights and the reliably-unknown plugs, not one count.
+        unknown = set(body["unknown"])
+        assert {d["name"] for d in MOCK_DEVICES} <= unknown
+        assert {"Mock Plug Unknown", "Mock Plug Offline", "Mock Plug Orphan"} <= unknown
+        assert "Mock Plug On" not in unknown
 
         scene = room_scenes.read_scene("Fresh")
         assert scene is not None
-        assert len(scene.devices) == len(MOCK_DEVICES)
-        assert {d.mode for d in scene.devices} == {"unknown"}
+        assert len(scene.devices) == total
+        assert {d.mode for d in scene.devices if d.kind == "light"} == {"unknown"}
 
     def test_device_with_no_ledger_entry_is_captured_as_unknown(self, client) -> None:
         ledger.record_mode(BARS, "basic", None, {"color_rgb": [51, 204, 255]},
@@ -109,7 +115,7 @@ class TestCapture:
         resp = client.post("/api/v1/rooms", json={"name": "One Known"})
         body = resp.json()
         assert "Light Bars" not in body["unknown"]
-        assert set(body["unknown"]) == {"Shelf Lamp", "Bulb"}
+        assert {"Shelf Lamp", "Bulb"} <= set(body["unknown"])
 
         scene = room_scenes.read_scene("One Known")
         assert scene is not None
@@ -223,9 +229,14 @@ class TestListAndDelete:
         names = {row["name"]: row for row in resp.json()["scenes"]}
         # the mock seeds "Evening" (authored) and "Movie night" (captured)
         assert {"Alpha", "Beta"} <= set(names)
-        assert names["Alpha"]["device_count"] == len(MOCK_DEVICES)
-        assert names["Alpha"]["unknown_count"] == len(MOCK_DEVICES)
-        assert names["Beta"]["unknown_count"] == len(MOCK_DEVICES) - 1
+        assert names["Alpha"]["device_count"] == len(MOCK_DEVICES) + len(MOCK_PLUGS)
+        # Recording the bars off makes one light readable, so Beta has exactly
+        # one fewer unknown than Alpha; the plugs are in both captures and do
+        # not account for the difference.
+        assert (
+            names["Beta"]["unknown_count"]
+            == names["Alpha"]["unknown_count"] - 1
+        )
         assert names["Alpha"]["created_at"]
 
     def test_delete_removes_scene_and_404s_on_missing(self, client) -> None:

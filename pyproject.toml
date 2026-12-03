@@ -43,6 +43,10 @@ webui = [
 [project.scripts]
 govee-cli = "govee_cli.cli:main"
 
+[project.entry-points."govee_cli.plug_drivers"]
+govee = "govee_cli.plugs.drivers.govee:GoveePlugDriver"
+tplink-cloud = "govee_cli.plugs.drivers.tplink_cloud:TplinkCloudDriver"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["govee_cli*"]

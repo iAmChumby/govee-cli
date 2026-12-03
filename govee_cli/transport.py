@@ -27,11 +27,31 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from govee_cli.config import GoveeConfig
+    from govee_cli.config import DeviceConfig, GoveeConfig
 
 CLOUD_V1 = "cloud-v1"
 CLOUD_V2 = "cloud-v2"
 BLE = "ble"
+
+#: Sentinel returned by :func:`transport_for` for a plug. Plugs have no light
+#: transport at all; callers that branch on transport must treat this as "not
+#: mine" rather than letting it fall through to a BLE branch.
+PLUG = "plug"
+
+
+class PlugNotLightError(Exception):
+    """A configured plug was routed into the light path.
+
+    Carries the user-facing message and deliberately has no ``click`` or
+    FastAPI dependency: the CLI translates it to
+    :class:`govee_cli.commands._common.NotALightError`, the sidecar to a 400.
+    """
+
+
+def _plug_message(device_id: str, device_cfg: "DeviceConfig") -> str:
+    """The one message every light-only surface shows for a plug."""
+    return f'"{device_cfg.name or device_id}" is a plug; it only supports power.'
+
 
 
 @dataclass(frozen=True)
@@ -198,12 +218,17 @@ def get_spec(model: str | None) -> ModelSpec | None:
     return MODEL_SPECS.get(model.upper())
 
 
-def transport_for(model: str | None) -> str:
+def transport_for(model: str | None, *, kind: str = "light") -> str:
     """Return the transport carrying basic control for a model.
 
     Unregistered models fall back to BLE, preserving the previous behaviour for
-    anything the cloud does not know about.
+    anything the cloud does not know about. A plug has no light transport, so
+    ``kind="plug"`` returns the :data:`PLUG` sentinel before any model lookup:
+    the SKU tells you which light protocol a device speaks, not whether the
+    device is a light.
     """
+    if kind == "plug":
+        return PLUG
     spec = get_spec(model)
     return spec.transport if spec else BLE
 
@@ -224,6 +249,9 @@ def resolve_target(
 
     Raises:
         click.ClickException: If no device can be determined.
+        PlugNotLightError: If the reference resolves to a configured plug.
+            Callers on the light path must translate this into their own
+            user-facing error; it is never a light target.
     """
     import click
 
@@ -238,9 +266,25 @@ def resolve_target(
     try:
         device_id, device_cfg = resolve_device_ref(config, ref)
     except Exception:
-        # An unregistered MAC is still usable over BLE, which is how the CLI
-        # behaved before a device registry existed.
+        # An unregistered 6-octet MAC is still usable over BLE, which is how
+        # the CLI behaved before a device registry existed. An unregistered
+        # 8-octet cloud id is not: Target.ble_mac would cut it to its last six
+        # octets, which is how a stale id once sent GATT packets to real
+        # bedroom hardware — and a deleted plug's id has exactly that shape.
+        if len(ref.split(":")) == 8:
+            raise click.ClickException(
+                f"'{ref}' is not registered. Run `govee-cli scan-http --sync` "
+                "(lights) or `govee-cli plug scan --sync` (plugs)."
+            ) from None
         return ref, None, BLE
+
+    # Kind wins over everything below. Govee plug cloud ids are MAC-shaped, and
+    # an unregistered MAC falls through to the ad-hoc BLE branch above — so a
+    # plug that was *found* here must be refused before any transport logic,
+    # rather than handed to BLE as if its shape were an address. This has
+    # already sent GATT packets to real hardware once.
+    if device_cfg.kind == "plug":
+        raise PlugNotLightError(_plug_message(device_id, device_cfg))
 
     model = device_cfg.model
     transport = transport_for(model)
@@ -255,7 +299,7 @@ def resolve_target(
             f"'{ref}' is registered with a 6-octet Bluetooth MAC ({device_id}), "
             f"but {model} is controlled over the Govee cloud, which needs the "
             f"8-octet device id from your account.\n"
-            f"Run `govee-cli scan-http` to re-register it."
+            f"Run `govee-cli scan-http --sync` to re-register it."
         )
 
     return device_id, model, transport

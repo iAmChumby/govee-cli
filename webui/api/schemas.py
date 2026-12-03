@@ -315,6 +315,84 @@ class DeviceRegisterRequest(BaseModel):
     static_mac: str | None = None
 
 
+class PlugStateOut(BaseModel):
+    """The honest state block a plug surface renders.
+
+    ``on`` is ``None`` when the driver could not tell — never ``False`` for
+    unreadable. When ``assumed_from_ledger`` is true, ``on`` is the last value
+    this machine *commanded* and ``ledger_at`` says when; it is not measured
+    state. The console's caption must keep that distinction (Task 13).
+    """
+
+    on: bool | None
+    online: bool | None
+    detail: str | None
+    assumed_from_ledger: bool
+    ledger_at: str | None
+
+
+class DeviceSummaryOut(BaseModel):
+    """One row of ``GET /devices``.
+
+    ``kind`` decides which half of the shape carries meaning. A light fills
+    power/brightness/colour/temp/active and leaves ``plug_state`` null; a plug
+    fills ``driver`` and ``plug_state`` and leaves the light-only fields null.
+    ``power`` is deliberately null for a plug: a plug's power lives in
+    ``plug_state``, where its provenance travels with it, and a second
+    unprovenanced copy here could be rendered as measured state.
+    """
+
+    ref: str
+    id: str
+    model: str | None
+    name: str | None
+    kind: Literal["light", "plug"]
+    transport: str
+    driver: str | None = None
+    online: bool | None = None
+    power: bool | None = None
+    brightness: int | None = None
+    color: dict[str, Any] | None = None
+    color_temp_k: int | None = None
+    active: dict[str, Any] | None = None
+    plug_state: PlugStateOut | None = None
+
+
+class DeviceListOut(BaseModel):
+    devices: list[DeviceSummaryOut]
+
+
+class DeviceDetailOut(DeviceSummaryOut):
+    """Single-device shape: the summary plus the light capability block.
+
+    Plugs leave ``capabilities`` null — they have no light transport to
+    describe, and a fabricated all-false block would claim one.
+    """
+
+    capabilities: dict[str, Any] | None = None
+
+
+class PlugDriverOut(BaseModel):
+    """One loaded plug driver, as ``GET /plugs/drivers`` reports it."""
+
+    name: str
+    source: str
+    api_version: int
+
+
+class FailedPlugDriverOut(BaseModel):
+    """A driver source that did not load; ``name`` is null if it never got that far."""
+
+    source: str
+    name: str | None
+    error: str
+
+
+class PlugDriversOut(BaseModel):
+    loaded: list[PlugDriverOut]
+    failed: list[FailedPlugDriverOut]
+
+
 class EffectPlayRequest(BaseModel):
     device: str
     file: str
@@ -390,13 +468,19 @@ class RoomSceneRestoreRequest(BaseModel):
 class AuthoredDeviceIn(BaseModel):
     """One device in a hand-authored room scene (issue #2, G7).
 
-    ``power=False`` stores mode ``off``. Otherwise ``mode`` picks exactly one of
-    colour (``color`` hex), white (``color_temp_k``, within the model's
-    temp_min..temp_max; the route checks against MODEL_SPECS), or DIY
-    (``diy_value`` + ``diy_name``; the route checks the model has cloud_diy).
+    A light row uses ``device_id`` (or a name). ``power=False`` stores mode
+    ``off``; otherwise ``mode`` picks exactly one of colour (``color`` hex),
+    white (``color_temp_k``, within the model's temp_min..temp_max; the route
+    checks against MODEL_SPECS), or DIY (``diy_value`` + ``diy_name``; the route
+    checks the model has cloud_diy).
+
+    A plug row uses ``device`` and ``power`` only: ``{"device": "<ref>",
+    "power": true|false}``. Carrying any light field on it is rejected, because
+    a plug has no brightness, colour, temperature or scene to store.
     """
 
-    device_id: str = Field(min_length=1)
+    device_id: str | None = Field(default=None, min_length=1)
+    device: str | None = Field(default=None, min_length=1)
     power: bool = True
     brightness: int = Field(default=50, ge=1, le=100)
     mode: Literal["colour", "white", "diy"] | None = "white"
@@ -407,6 +491,21 @@ class AuthoredDeviceIn(BaseModel):
 
     @model_validator(mode="after")
     def _mode_fields(self) -> AuthoredDeviceIn:
+        if self.device is not None:
+            if self.device_id is not None:
+                raise ValueError(
+                    f"{self.device}: give either device (a plug) or device_id "
+                    f"(a light), not both."
+                )
+            extra = sorted(self.model_fields_set - {"device", "power"})
+            if extra:
+                raise ValueError(
+                    f"{self.device}: a plug entry carries only device and power; "
+                    f"remove {', '.join(extra)}."
+                )
+            return self
+        if self.device_id is None:
+            raise ValueError("device_id is required for a light entry.")
         if not self.power:
             return self
         if self.mode is None:

@@ -14,8 +14,9 @@ from fastapi import APIRouter, Request
 
 from govee_cli import ledger
 from govee_cli.commands.group import _apply_http_command, _apply_v2_command
-from govee_cli.config import GoveeConfig
+from govee_cli.config import DeviceConfig, GoveeConfig
 from govee_cli.http import GoveeHTTP
+from govee_cli.plugs.service import PlugTarget, resolve_plug
 from govee_cli.transport import CLOUD_V1, CLOUD_V2
 
 from ..deps import (
@@ -23,19 +24,26 @@ from ..deps import (
     apply_echo,
     get_client_async,
     get_config,
+    get_plug_service,
+    invalidate_plug_state,
     invalidate_state,
     normalize_state,
     overlay_active_mode,
+    read_plug_state,
+    read_plug_states,
     read_state,
     record_write,
     resolve_ref,
     run_blocking,
+    unknown_plug_state,
 )
-from ..errors import bad_request
+from ..errors import bad_gateway, bad_request
 from ..schemas import (
     ActiveModeSetRequest,
     BrightnessRequest,
     ColorRequest,
+    DeviceDetailOut,
+    DeviceListOut,
     DiscoverRequest,
     PowerRequest,
     TemperatureRequest,
@@ -44,12 +52,31 @@ from ..schemas import (
 router = APIRouter()
 
 
-@router.get("/devices")
+@router.get("/devices", response_model=DeviceListOut)
 async def list_devices(request: Request) -> dict[str, Any]:
-    """Config registry entries with last-known state (TTL-cached, errors tolerated)."""
+    """Config registry entries with last-known state (TTL-cached, errors tolerated).
+
+    Kind is decided before ``resolve_ref``: a configured plug deliberately
+    raises there ("only supports power"), and letting that escape would blank
+    the whole grid over one socket. Plug states are read through their own
+    cache keys and, when uncached, concurrently — see ``read_plug_states``.
+    """
     cfg = await run_blocking(get_config)
-    summaries = []
-    for mac, dev_cfg in sorted(cfg.devices.items()):
+    ordered = sorted(cfg.devices.items())
+    entries: list[dict[str, Any] | None] = [None] * len(ordered)
+    plug_rows: list[tuple[int, str, DeviceConfig, PlugTarget]] = []
+
+    for index, (mac, dev_cfg) in enumerate(ordered):
+        if dev_cfg.kind == "plug":
+            plug_target = resolve_plug(cfg, mac)
+            if plug_target is None:  # pragma: no cover - key came from cfg.devices
+                entries[index] = _plug_summary(
+                    mac, dev_cfg, unknown_plug_state("plug is not configured correctly")
+                )
+            else:
+                plug_rows.append((index, mac, dev_cfg, plug_target))
+            continue
+
         target = resolve_ref(cfg, mac)
         try:
             raw = await read_state(request, target)
@@ -58,20 +85,79 @@ async def list_devices(request: Request) -> dict[str, Any]:
         except Exception:
             # One offline device must not blank the console's device grid.
             state = {}
-        summaries.append({
-            "ref": dev_cfg.name or mac,
-            "id": mac,
-            "model": dev_cfg.model or None,
-            "name": dev_cfg.name,
-            "transport": target.transport,
-            "online": state.get("online"),
-            "power": state.get("power"),
-            "brightness": state.get("brightness"),
-            "color": state.get("color"),
-            "color_temp_k": state.get("color_temp_k"),
-            "active": state.get("active"),
-        })
-    return {"devices": summaries}
+        entries[index] = _light_summary(mac, dev_cfg, target, state)
+
+    if plug_rows:
+        service, registry = await get_plug_service(request, cfg)
+        shown = await read_plug_states(
+            request, service, registry, [row[3] for row in plug_rows]
+        )
+        for index, mac, dev_cfg, plug_target in plug_rows:
+            entries[index] = _plug_summary(
+                mac, dev_cfg, shown[plug_target.device_id]
+            )
+
+    return {"devices": [entry for entry in entries if entry is not None]}
+
+
+def _light_summary(
+    mac: str, dev_cfg: DeviceConfig, target: Resolved, state: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "ref": dev_cfg.name or mac,
+        "id": mac,
+        "model": dev_cfg.model or None,
+        "name": dev_cfg.name,
+        "kind": "light",
+        "transport": target.transport,
+        "driver": None,
+        "online": state.get("online"),
+        "power": state.get("power"),
+        "brightness": state.get("brightness"),
+        "color": state.get("color"),
+        "color_temp_k": state.get("color_temp_k"),
+        "active": state.get("active"),
+        "plug_state": None,
+    }
+
+
+def _plug_summary(
+    mac: str, dev_cfg: DeviceConfig, shown: dict[str, Any]
+) -> dict[str, Any]:
+    """A plug row: identity, driver and the provenance-carrying state block.
+
+    The light-only fields stay null by construction. In particular ``power``
+    is null here: ``plug_state.on`` is the only value with an
+    ``assumed_from_ledger`` flag beside it, and a duplicate without that flag
+    could be rendered as measured state (the bug the ledger exists to stop).
+    """
+    return {
+        "ref": dev_cfg.name or mac,
+        "id": mac,
+        "model": dev_cfg.model or None,
+        "name": dev_cfg.name,
+        "kind": "plug",
+        "transport": "plug",
+        "driver": dev_cfg.driver,
+        "online": shown.get("online"),
+        "power": None,
+        "brightness": None,
+        "color": None,
+        "color_temp_k": None,
+        "active": None,
+        "plug_state": shown,
+    }
+
+
+def _plug_detail(
+    mac: str, dev_cfg: DeviceConfig, shown: dict[str, Any]
+) -> dict[str, Any]:
+    return {**_plug_summary(mac, dev_cfg, shown), "capabilities": None}
+
+
+def _light_detail(state: dict[str, Any]) -> dict[str, Any]:
+    """A light's detail block: the normalised state plus the summary fields."""
+    return {**state, "kind": "light", "driver": None, "plug_state": None}
 
 
 @router.post("/devices/discover")
@@ -79,7 +165,16 @@ async def discover(request: Request, body: DiscoverRequest) -> dict[str, Any]:
     """Scan the v2 cloud for devices; ``sync=false`` serves the local registry."""
     cfg = await run_blocking(get_config)
     if not body.sync:
-        return {"devices": [_registry_entry(cfg, mac) for mac in sorted(cfg.devices)]}
+        # This is the cloud-discovery view. A plug is not discoverable through
+        # the v2 light API (`scan-http` registers none and points at `plug
+        # scan`), and `_registry_entry`'s light transport would mislabel it.
+        return {
+            "devices": [
+                _registry_entry(cfg, mac)
+                for mac, device in sorted(cfg.devices.items())
+                if device.kind == "light"
+            ]
+        }
 
     client = await get_client_async(request)
     found = await run_blocking(client.get_devices)
@@ -115,13 +210,13 @@ def _transport_for_model(model: str | None) -> str:
     return transport_for(model)
 
 
-@router.get("/devices/{ref}")
+@router.get("/devices/{ref}", response_model=DeviceDetailOut)
 async def get_device(request: Request, ref: str) -> dict[str, Any]:
     """Full device record: identity, normalised state and capability block."""
     return await _device_state(request, ref)
 
 
-@router.get("/devices/{ref}/state")
+@router.get("/devices/{ref}/state", response_model=DeviceDetailOut)
 async def get_device_state(request: Request, ref: str) -> dict[str, Any]:
     """Normalised state per WEBUI_SPEC.md §4."""
     return await _device_state(request, ref)
@@ -187,20 +282,53 @@ async def set_active_mode(
     await run_blocking(
         ledger.record_mode, target.device_id, body.mode, body.label, payload, "webui"
     )
-    return overlay_active_mode(target, state)
+    return _light_detail(overlay_active_mode(target, state))
 
 
 async def _device_state(request: Request, ref: str) -> dict[str, Any]:
     cfg = await run_blocking(get_config)
+    plug = resolve_plug(cfg, ref)
+    if plug is not None:
+        service, registry = await get_plug_service(request, cfg)
+        shown = await read_plug_state(request, service, registry, plug)
+        return _plug_detail(plug.device_id, plug.config, shown)
+
     target = resolve_ref(cfg, ref)
     raw = await read_state(request, target)
     state = apply_echo(request, target, normalize_state(target, raw))
-    return overlay_active_mode(target, state)
+    state = overlay_active_mode(target, state)
+    return _light_detail(state)
 
 
-@router.put("/devices/{ref}/power")
+@router.put("/devices/{ref}/power", response_model=DeviceDetailOut)
 async def set_power(request: Request, ref: str, body: PowerRequest) -> dict[str, Any]:
+    cfg = await run_blocking(get_config)
+    plug = resolve_plug(cfg, ref)
+    if plug is not None:
+        return await _plug_power(request, cfg, plug, body.on)
     return await _basic_control(request, ref, "power", "on" if body.on else "off")
+
+
+async def _plug_power(
+    request: Request, cfg: GoveeConfig, plug: PlugTarget, on: bool
+) -> dict[str, Any]:
+    """One plug power write through the service, then the fresh display block.
+
+    ``ok`` means the driver accepted the command; the block returned is the
+    follow-up read, which may still be unknown. The cache entry is dropped
+    either way: a failed command changed nothing we can vouch for, and a stale
+    "on" from before the attempt would be worse than a fresh unknown.
+    """
+    service, registry = await get_plug_service(request, cfg)
+    result = await asyncio.to_thread(service.power, plug, on, source="webui")
+    invalidate_plug_state(request, plug)
+    if not result.ok:
+        label = plug.config.name or plug.device_id
+        raise bad_gateway(
+            result.error or f"could not turn {label} {'on' if on else 'off'}"
+        )
+    shown = await read_plug_state(request, service, registry, plug)
+    return _plug_detail(plug.device_id, plug.config, shown)
 
 
 @router.put("/devices/{ref}/brightness")
@@ -254,7 +382,7 @@ async def _basic_control(request: Request, ref: str, verb: str,
     invalidate_state(request, target)
     raw = await read_state(request, target)
     state = apply_echo(request, target, normalize_state(target, raw))
-    return overlay_active_mode(target, state)
+    return _light_detail(overlay_active_mode(target, state))
 
 
 def _record_ledger_mode(target: Resolved, verb: str, arg: str) -> None:

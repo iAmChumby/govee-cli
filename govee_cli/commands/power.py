@@ -4,7 +4,10 @@ import click
 
 from govee_cli import ledger
 from govee_cli.commands._common import resolve
+from govee_cli.commands.plug import power_plug
+from govee_cli.config import load_config
 from govee_cli.exceptions import GoveeError
+from govee_cli.plugs.service import resolve_plug
 from govee_cli.transport import CLOUD_V1, CLOUD_V2
 
 
@@ -31,8 +34,19 @@ def _record(device_id: str, on: bool) -> None:
 @click.pass_context
 def command(ctx: click.Context, state: str, mac: str | None, adapter: str) -> None:
     """Turn power on or off."""
-    target = resolve(ctx, mac)
     on = state == "on"
+
+    # Kind wins before any transport: a Govee plug id is MAC-shaped, and the
+    # light resolver would treat an unregistered MAC as a BLE address. The
+    # plug service is the only path that may touch a plug.
+    cfg = load_config()
+    ref = mac if mac is not None else (ctx.obj or {}).get("default_mac")
+    plug_target = resolve_plug(cfg, ref)
+    if plug_target is not None:
+        power_plug(cfg, plug_target, on, source="cli")
+        return
+
+    target = resolve(ctx, mac)
 
     if target.transport == CLOUD_V2:
         from govee_cli.commands._common import v2_client

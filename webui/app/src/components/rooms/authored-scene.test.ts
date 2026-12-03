@@ -70,6 +70,34 @@ describe("save blocker and payload", () => {
   });
 });
 
+describe("plugs in the authored editor", () => {
+  it("defaults a plug to a plain power row", () => {
+    const d = defaultDraft({ id: "p1", model: "MOCK", kind: "plug" });
+    expect(d).toMatchObject({ kind: "plug", power: true });
+    expect(toInput(d)).toEqual({ device: "p1", power: true });
+  });
+
+  it("prefills a stored plug row from its captured power", () => {
+    const d = draftFromScene(
+      captured({ kind: "plug", power: false, brightness: null, mode: "off" }),
+    );
+    expect(d).toMatchObject({ kind: "plug", power: false });
+    expect(toInput(d)).toEqual({ device: "d1", power: false });
+  });
+
+  it("sends no light fields for a plug that is on", () => {
+    const input = toInput(defaultDraft({ id: "p1", model: "MOCK", kind: "plug" }));
+    expect(input).toEqual({ device: "p1", power: true });
+    expect(input).not.toHaveProperty("brightness");
+    expect(input).not.toHaveProperty("mode");
+  });
+
+  it("never blocks save on a plug's absent colour or DIY choice", () => {
+    const d = defaultDraft({ id: "p1", model: "MOCK", kind: "plug" });
+    expect(saveBlocker({ isNew: false, name: "", drafts: [d], labelOf: (id) => id })).toBeNull();
+  });
+});
+
 describe("delete warning", () => {
   it("names the referencing rules", () => {
     expect(referenceWarning(["Evening", "Weekend"])).toBe(

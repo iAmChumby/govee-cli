@@ -214,6 +214,7 @@ def add_cmd(
         _check_room_scene(scene)
     else:
         _check_device(device)
+        _check_plug_command(command_text, device)
 
     rule = ScheduleRule(
         id=str(uuid.uuid4())[:8],
@@ -283,6 +284,7 @@ def edit_cmd(
         _check_room_scene(updated.room_scene)
     else:
         _check_device(updated.device)
+        _check_plug_command(updated.command, updated.device)
 
     if not scheduler.update_rule(updated):
         raise click.ClickException(f"Schedule {rule_id} not found")
@@ -436,8 +438,17 @@ def _check_device(device: str | None) -> None:
         resolve_device_ref(load_config(), device)
     except Exception as e:
         raise click.ClickException(
-            f"Device '{device}' not found: {e}. Run `govee-cli scan-http`."
+            f"Device '{device}' not found: {e}. Run `govee-cli scan-http --sync`."
         ) from e
+
+
+def _check_plug_command(command: str, device: str | None) -> None:
+    """A rule on a plug takes 'power on' or 'power off'; light rules are unchanged."""
+    from govee_cli.plugs.service import validate_plug_rule
+
+    problem = validate_plug_rule(load_config(), device, command)
+    if problem:
+        raise click.ClickException(problem)
 
 
 def _check_room_scene(name: str) -> None:

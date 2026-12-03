@@ -35,6 +35,8 @@ future module computes from ``Path.home()`` at call time lands in tmp as well.
 Inventory of state paths and where each is redirected:
 
     config.json            config._CONFIG_PATH (and http._CONFIG_PATH, read-only legacy)
+    config.json.bak        config.backup_path() — derived from _CONFIG_PATH at call
+                           time, so redirecting the config redirects its backup
     schedule.json          scheduler.SCHEDULE_DIR / SCHEDULE_FILE
     schedule-state.json    scheduler.SCHEDULE_STATE_PATH
     scheduler-owner.json   owner.OWNER_PATH / OWNER_LOCK_PATH
@@ -42,6 +44,9 @@ Inventory of state paths and where each is redirected:
     active-mode.json       ledger.LEDGER_PATH / LEDGER_LOCK_PATH
     request-meter.json     request_meter.METER_PATH / METER_LOCK_PATH
     room-scenes.json       room_scenes.ROOM_SCENES_PATH / ROOM_SCENES_LOCK_PATH
+    secrets.json           plugs.secrets.SECRETS_PATH (plug driver credentials)
+    drivers/               plugs.secrets.DROPIN_DIR (drop-in driver code)
+    driver-state/          plugs.secrets.DRIVER_STATE_DIR (driver caches)
     crontab.snapshot       external_schedule.SNAPSHOT_PATH (read-only)
     .env                   envfile._candidates (read-only)
 
@@ -54,6 +59,8 @@ import pytest
 
 from govee_cli import config as config_mod
 from govee_cli import envfile, http, http_v2, ledger, request_meter, room_scenes
+from govee_cli.plugs import registry as plug_registry
+from govee_cli.plugs import secrets as plug_secrets
 from govee_cli.schedule import owner, scheduler
 from webui.api import external_schedule
 from webui.api import mock as mock_mod
@@ -78,6 +85,12 @@ def _isolate_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(envfile, "_candidates", lambda: [tmp_path / ".env"])
     monkeypatch.setattr(external_schedule, "SNAPSHOT_PATH", tmp_path / "crontab.snapshot")
+    # --- smart plugs: credentials, drop-in drivers, driver caches ---
+    # Secrets are the last file a test run may touch for real: a fabricated
+    # credential is invisible until a driver fails to log in with it.
+    monkeypatch.setattr(plug_secrets, "SECRETS_PATH", tmp_path / "secrets.json")
+    monkeypatch.setattr(plug_secrets, "DROPIN_DIR", tmp_path / "drivers")
+    monkeypatch.setattr(plug_secrets, "DRIVER_STATE_DIR", tmp_path / "driver-state")
     if mock_mod._tmp_dir is not None:
         # tests/test_webui_api.py builds the sidecar once per module, and
         # mock.install() has already redirected the paths below into its own
@@ -92,3 +105,24 @@ def _isolate_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(config_mod, "_CONFIG_PATH", tmp_path / "config.json")
     monkeypatch.setattr(http, "_CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setattr(http_v2, "_SCENE_CACHE_PATH", tmp_path / "scene-cache.json")
+
+
+@pytest.fixture(autouse=True)
+def _reset_plug_registry():
+    """A cached registry is process state: one test's drop-in must not be
+    visible to the next. Kept separate from ``_isolate_ledger`` because that
+    fixture returns early for the webui module, which must not skip this."""
+    plug_registry.reset_registry()
+    yield
+    plug_registry.reset_registry()
+
+
+@pytest.fixture(autouse=True)
+def _no_plug_readback_settle_sleep(monkeypatch):
+    """PlugService re-reads a contradicting readback after real pauses; tests
+    record the pauses instead of sleeping through them."""
+    from govee_cli.plugs import service as plug_service
+
+    slept: list[float] = []
+    monkeypatch.setattr(plug_service, "_sleep", slept.append)
+    return slept

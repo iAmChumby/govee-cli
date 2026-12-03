@@ -27,7 +27,9 @@ from govee_cli.schedule.scheduler import (
 from govee_cli.schedule.timespec import Location, resolve_location
 
 if TYPE_CHECKING:
+    from govee_cli.config import GoveeConfig
     from govee_cli.http_v2 import GoveeHTTPv2
+    from govee_cli.plugs.service import PlugTarget
 
 logger = structlog.get_logger(__name__)
 
@@ -205,14 +207,41 @@ def _now_in_zone() -> tuple[datetime.datetime, Location]:
 def fire_rule(rule: ScheduleRule, *, dry_run: bool) -> tuple[RuleResult, str]:
     """The one firing path, used by the CLI daemon and the sidecar.
 
-    ``dry_run`` short-circuits BEFORE any client is built or config read for
-    sending: mock mode must never reach a device.
+    ``dry_run`` short-circuits BEFORE any client is built: mock mode must never
+    reach a device. It reads config only to name what it would have sent, and
+    nothing at all for a room scene (which has no device to describe).
+
+    A rule's **kind is looked up from config here**, at fire time: a rule stores
+    a device reference, not a kind. A plug reference is dispatched to
+    :class:`~govee_cli.plugs.service.PlugService` before any light transport is
+    resolved — ``resolve_target`` refuses a plug, and its refusal would be the
+    end of the story if this branch ran later. A reference that is no longer a
+    configured plug (deleted, or renamed to something else) falls through to the
+    light path, which reports an unregistered id and never uses the BLE
+    fallback.
     """
+    if rule.room_scene:
+        if dry_run:
+            return "would_fire", "dry run: nothing sent"
+        return _fire_room_scene(rule.room_scene)
+
     if dry_run:
+        plug = None
+        try:
+            _cfg, plug = _resolve_rule_plug(rule)
+        except Exception:
+            plug = None  # a dry run never fails on a config read; the live path says why
+        if plug is not None:
+            return "would_fire", _plug_dry_run_text(rule, plug)
         return "would_fire", "dry run: nothing sent"
 
-    if rule.room_scene:
-        return _fire_room_scene(rule.room_scene)
+    try:
+        cfg, plug = _resolve_rule_plug(rule)
+    except Exception as e:
+        logger.error("rule_plug_resolve_failed", id=rule.id, name=rule.name, error=str(e))
+        return "error", str(e) or type(e).__name__
+    if plug is not None:
+        return _fire_plug(cfg, rule, plug)
 
     try:
         ok, detail = asyncio.run(SchedulerDaemon()._execute_rule_detail(rule))
@@ -220,6 +249,88 @@ def fire_rule(rule: ScheduleRule, *, dry_run: bool) -> tuple[RuleResult, str]:
         logger.error("rule_execution_failed", id=rule.id, name=rule.name, error=str(e))
         return "error", str(e)
     return ("ok" if ok else "error"), detail
+
+
+def _resolve_rule_plug(
+    rule: ScheduleRule,
+) -> tuple["GoveeConfig", "PlugTarget | None"]:
+    """Load config and resolve the rule's device as a plug (config read only).
+
+    One load serves both the kind lookup and the service that will use it, so a
+    firing can never classify against one config and command with another.
+    """
+    from govee_cli.config import load_config
+    from govee_cli.plugs.service import resolve_plug
+
+    cfg = load_config()
+    return cfg, resolve_plug(cfg, rule.device)
+
+
+def _plug_dry_run_text(rule: ScheduleRule, plug: "PlugTarget") -> str:
+    from govee_cli.plugs.service import (
+        PLUG_COMMANDS,
+        PLUG_RULE_COMMAND_ERROR,
+        normalise_plug_command,
+    )
+
+    command = normalise_plug_command(rule.command)
+    if command not in PLUG_COMMANDS:
+        return f"dry run: would be rejected: {PLUG_RULE_COMMAND_ERROR}"
+    name = plug.config.name or plug.device_id
+    return f"dry run: would send '{command}' to '{name}'"
+
+
+def _fire_plug(
+    cfg: "GoveeConfig", rule: ScheduleRule, plug: "PlugTarget"
+) -> tuple[RuleResult, str]:
+    """Switch a plug and report what came back, never raising.
+
+    ``ok`` is the service's "the driver accepted it"; the message carries the
+    follow-up read, and an unreadable state says so instead of repeating the
+    command as if it were fact. The service writes the ledger entry itself,
+    after the driver call succeeded, with ``source="schedule"``.
+    """
+    from govee_cli.plugs.service import (
+        PLUG_COMMANDS,
+        PLUG_RULE_COMMAND_ERROR,
+        PlugService,
+        normalise_plug_command,
+        validate_plug_rule,
+    )
+
+    name = plug.config.name or plug.device_id
+    command = normalise_plug_command(rule.command)
+    if command not in PLUG_COMMANDS:
+        # Save validation already refused this; an older or hand-edited rule
+        # file gets the same sentence, recorded as a failed firing.
+        problem = validate_plug_rule(cfg, rule.device, rule.command)
+        return "error", problem or PLUG_RULE_COMMAND_ERROR
+
+    on = PLUG_COMMANDS[command]
+    verb = "on" if on else "off"
+    try:
+        result = PlugService(cfg).power(plug, on, source="schedule")
+    except Exception as e:
+        logger.error("plug_rule_failed", id=rule.id, name=rule.name,
+                     device=plug.device_id, error=str(e))
+        return "error", str(e) or type(e).__name__
+
+    if not result.ok:
+        return "error", result.error or "plug command failed"
+
+    state = result.state
+    if state.on is not None and state.on is not on:
+        # The driver accepted the command but the plug reads back the other
+        # way. candle-warmer treated this as a failed run, and a firing that
+        # did not take effect must not be counted as one that did.
+        actual = "on" if state.on else "off"
+        return "error", f"{name}: commanded {verb}, plug reports {actual}"
+    if state.on is True:
+        return "ok", f"{name}: on"
+    if state.on is False:
+        return "ok", f"{name}: off"
+    detail = f" ({state.detail})" if state.detail else ""
+    return "ok", f"{name}: commanded {verb}, state unread{detail}"
 
 
 def _fire_room_scene(name: str) -> tuple[RuleResult, str]:

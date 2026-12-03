@@ -212,7 +212,7 @@ async def register_device(body: DeviceRegisterRequest) -> dict[str, Any]:
             raise bad_request(
                 f"{model} is controlled over the Govee cloud, which needs the "
                 f"8-octet device id from your account, not a Bluetooth MAC. "
-                f"Run `govee-cli scan-http` to register it."
+                f"Run `govee-cli scan-http --sync` to register it."
             )
 
         cfg = load_config()

@@ -74,6 +74,7 @@ from govee_cli.commands.effect import command as effect_cmd
 from govee_cli.commands.group import group as group_cmd
 from govee_cli.commands.info import command as info_cmd
 from govee_cli.commands.music import command as music_cmd
+from govee_cli.commands.plug import plug as plug_cmd
 from govee_cli.commands.power import command as power_cmd
 from govee_cli.commands.record import command as record_cmd
 from govee_cli.commands.replay import command as replay_cmd
@@ -89,6 +90,7 @@ from govee_cli.commands.temp import command as temp_cmd
 from govee_cli.commands.toggle import command as toggle_cmd
 
 main.add_command(power_cmd, name="power")
+main.add_command(plug_cmd, name="plug")
 main.add_command(brightness_cmd, name="brightness")
 main.add_command(color_cmd, name="color")
 main.add_command(temp_cmd, name="temp")

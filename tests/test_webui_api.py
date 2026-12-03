@@ -105,8 +105,10 @@ def test_devices_list(client: TestClient) -> None:
     resp = client.get("/api/v1/devices")
     assert resp.status_code == 200
     devices = resp.json()["devices"]
-    assert len(devices) == 3
-    by_name = {d["name"]: d for d in devices}
+    # The mock also seeds plugs (Task 12); this test is about the light rows.
+    lights = [d for d in devices if d["kind"] == "light"]
+    assert len(lights) == 3
+    by_name = {d["name"]: d for d in lights}
     assert set(by_name) == {BARS, LAMP, BULB}
     lamp = by_name[LAMP]
     assert lamp["model"] == "H6022"
