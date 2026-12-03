@@ -761,3 +761,53 @@ def test_discover_skips_entries_without_a_device_id(state_dir: Path, cloud: Fake
 def test_driver_declares_the_registry_contract() -> None:
     assert TplinkCloudDriver.name == "tplink-cloud"
     assert TplinkCloudDriver.api_version == 1
+
+
+def test_expired_token_relogs_once_across_two_instances(
+    state_dir: Path, cloud: FakeCloud
+) -> None:
+    """The sidecar can hold two driver instances (console + scheduler).
+
+    They share a state_dir, so they must share the re-login lock too:
+    exactly one refresh, both calls succeed.
+    """
+    barrier = threading.Barrier(2)
+
+    def get_device_list(token: str) -> dict[str, Any] | None:
+        if token == "tok-1":
+            barrier.wait(timeout=5)
+            return {"error_code": -20651, "msg": "Token expired"}
+        return None
+
+    cloud.get_device_list_hook = get_device_list
+    drivers = [make_driver(state_dir, cloud=cloud), make_driver(state_dir, cloud=cloud)]
+    failures: list[BaseException] = []
+
+    def call(drv: Any) -> None:
+        try:
+            drv.get_state(PLUG)
+        except BaseException as exc:  # pragma: no cover - reported below
+            failures.append(exc)
+
+    threads = [threading.Thread(target=call, args=(d,), daemon=True) for d in drivers]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert not any(thread.is_alive() for thread in threads), "a worker hung"
+    assert failures == []
+    assert len(cloud.login_calls()) == 2  # initial login + exactly one refresh
+
+
+def test_failed_login_names_the_fix_without_the_values(state_dir: Path) -> None:
+    cloud = FakeCloud(login_error={"error_code": -20601, "msg": "Incorrect email or password"})
+    drv = make_driver(state_dir, cloud=cloud)
+
+    with pytest.raises(DriverError) as excinfo:
+        drv.get_state(PLUG)
+
+    text = str(excinfo.value)
+    assert "govee-cli plug secret set tplink-cloud password" in text
+    assert CREDS["password"] not in text
+    assert CREDS["email"] not in text

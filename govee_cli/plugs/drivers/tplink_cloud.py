@@ -116,13 +116,30 @@ def _atomic_write(path: Path, text: str) -> None:
         raise
 
 
+# Locks are per state_dir and process-wide, not per instance: the sidecar can
+# hold several PlugService instances (console toggle, scheduler firing), each
+# with its own driver instance, and the one-re-login guarantee must hold across
+# all of them. The token itself lives in state_dir/token.json, which every
+# instance reads inside the lock.
+_LOCKS_GUARD = threading.Lock()
+_LOCKS: dict[str, tuple[threading.Lock, threading.Lock]] = {}
+
+
+def _locks_for(state_dir: Path) -> tuple[threading.Lock, threading.Lock]:
+    key = str(state_dir.resolve())
+    with _LOCKS_GUARD:
+        if key not in _LOCKS:
+            _LOCKS[key] = (threading.Lock(), threading.Lock())
+        return _LOCKS[key]
+
+
 class TplinkCloudDriver:
     """Control Kasa plugs through TP-Link's cloud.
 
-    One instance is created per process by
-    :func:`govee_cli.plugs.registry.instantiate`, so the token lock and cached
-    token are shared by every call in that process. Per-plug configuration
-    arrives on the :class:`PlugRef`, never through the constructor.
+    Instances may be created more than once per process; the token lock is
+    shared through :func:`_locks_for`, so every instance on the same state_dir
+    serialises its re-logins. Per-plug configuration arrives on the
+    :class:`PlugRef`, never through the constructor.
     """
 
     name = "tplink-cloud"
@@ -135,8 +152,7 @@ class TplinkCloudDriver:
         # Serialises "the cache is stale, log in". The comparison that decides
         # whether a re-login is still needed happens *inside* the lock, against
         # the token the caller failed with.
-        self._token_lock = threading.Lock()
-        self._terminal_uuid_lock = threading.Lock()
+        self._token_lock, self._terminal_uuid_lock = _locks_for(self._state_dir)
 
     # -- configuration -----------------------------------------------------
 
@@ -352,7 +368,14 @@ class TplinkCloudDriver:
                 },
             },
         )
-        self._raise_cloud_error(payload, "login")
+        try:
+            self._raise_cloud_error(payload, "login")
+        except DriverError as exc:
+            # Wrong credentials are the common cause; name the fix, never the values.
+            raise DriverError(
+                f"{exc} — check the account with `govee-cli plug secret set "
+                "tplink-cloud email` and `govee-cli plug secret set tplink-cloud password`"
+            ) from None
         result = payload.get("result")
         token = result.get("token") if isinstance(result, dict) else None
         if not isinstance(token, str) or not token:
