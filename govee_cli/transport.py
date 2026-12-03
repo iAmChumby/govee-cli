@@ -255,7 +255,7 @@ def resolve_target(
             f"'{ref}' is registered with a 6-octet Bluetooth MAC ({device_id}), "
             f"but {model} is controlled over the Govee cloud, which needs the "
             f"8-octet device id from your account.\n"
-            f"Run `govee-cli scan-http` to re-register it."
+            f"Run `govee-cli scan-http --sync` to re-register it."
         )
 
     return device_id, model, transport

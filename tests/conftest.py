@@ -35,6 +35,8 @@ future module computes from ``Path.home()`` at call time lands in tmp as well.
 Inventory of state paths and where each is redirected:
 
     config.json            config._CONFIG_PATH (and http._CONFIG_PATH, read-only legacy)
+    config.json.bak        config.backup_path() — derived from _CONFIG_PATH at call
+                           time, so redirecting the config redirects its backup
     schedule.json          scheduler.SCHEDULE_DIR / SCHEDULE_FILE
     schedule-state.json    scheduler.SCHEDULE_STATE_PATH
     scheduler-owner.json   owner.OWNER_PATH / OWNER_LOCK_PATH

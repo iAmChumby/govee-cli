@@ -341,7 +341,7 @@ async def _add_or_update_device(
             raise click.ClickException(
                 f"{device_model} is controlled over the Govee cloud, which "
                 f"needs the 8-octet device id from your account, not a "
-                f"Bluetooth MAC. Run `govee-cli scan-http` to register it."
+                f"Bluetooth MAC. Run `govee-cli scan-http --sync` to register it."
             )
 
     # Validate name uniqueness (only if name is changing)

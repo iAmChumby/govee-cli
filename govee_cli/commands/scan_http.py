@@ -1,4 +1,6 @@
-"""scan-http command — discover Govee devices via the cloud API and register them."""
+"""scan-http command — discover Govee devices via the cloud API, and sync on request."""
+
+from dataclasses import replace
 
 import click
 
@@ -12,11 +14,40 @@ from govee_cli.transport import transport_for
 _PSEUDO_SKUS = {"BASEGROUP", "SAMEMODEGROUP"}
 
 
+def merge_cloud_device(
+    existing: DeviceConfig | None, sku: str, name: str | None
+) -> DeviceConfig:
+    """Merge what the cloud says about a device into its registry entry.
+
+    The cloud owns exactly two fields: the model (which selects the transport
+    and handler) and the name. Everything else in a ``DeviceConfig`` is local
+    knowledge — a confirmed segment calibration above all — and replacing the
+    whole entry, as this command once did, quietly erased it.
+
+    A missing or blank cloud name keeps the local name: the app's display name
+    is optional, and dropping "Shelf Lamp" for an empty string would be a loss
+    the user never asked for. ``existing`` is never mutated.
+    """
+    resolved_name = name if name and name.strip() else (existing.name if existing else None)
+    if existing is None:
+        return DeviceConfig(model=sku.upper(), name=resolved_name)
+    return replace(existing, model=sku.upper(), name=resolved_name)
+
+
 @click.command()
-@click.option("--sync/--no-sync", default=True, help="Sync devices to config")
+@click.option(
+    "--sync/--no-sync",
+    default=False,
+    help="Write the discovered devices into the local config registry",
+)
 @click.pass_context
 def command(ctx: click.Context, sync: bool) -> None:
-    """Scan for Govee WiFi/Matter devices via the cloud API and register them.
+    """Scan for Govee WiFi/Matter devices via the cloud API and list them.
+
+    Read-only by default: discovery never rewrites `config.json` unless you
+    pass `--sync`. With `--sync`, each supported device is merged into its
+    existing registry entry, so local fields (segment calibration, static MAC,
+    group membership) survive.
 
     Uses the v2 API, which lists every device on the account along with its full
     capability set. The legacy v1 API omits some models entirely (the H6022, for
@@ -47,6 +78,10 @@ def command(ctx: click.Context, sync: bool) -> None:
             unsupported.append(d.sku)
 
     if not sync:
+        click.echo(
+            "\nRead-only scan: nothing written to config. "
+            "Re-run with --sync to register these devices."
+        )
         return
 
     cfg = load_config()
@@ -55,10 +90,9 @@ def command(ctx: click.Context, sync: bool) -> None:
         if d.sku.upper() not in SUPPORTED_DEVICES:
             continue
         device_id = d.device_id.upper()
-        # Preserve a locally-set name if the cloud has none.
-        existing = cfg.devices.get(device_id)
-        name = d.name or (existing.name if existing else None)
-        cfg.devices[device_id] = DeviceConfig(model=d.sku.upper(), name=name)
+        cfg.devices[device_id] = merge_cloud_device(
+            cfg.devices.get(device_id), d.sku, d.name
+        )
         synced += 1
 
     save_config(cfg)

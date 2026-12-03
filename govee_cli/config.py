@@ -6,8 +6,10 @@ Config lives at ~/.config/govee-cli/config.json
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
+import shutil
 import sys
 from dataclasses import asdict, dataclass, field
 
@@ -349,8 +351,31 @@ def load_config() -> GoveeConfig:
     )
 
 
+def backup_path() -> pathlib.Path:
+    """The previous config file, kept beside the live one.
+
+    Computed from ``_CONFIG_PATH`` at call time rather than import time, so
+    anything that redirects the config (``tests/conftest.py``,
+    ``webui/api/mock.py``) redirects its backup too, and a backup can never
+    land in the developer's real ``~/.config/govee-cli/``.
+    """
+    return _CONFIG_PATH.with_name("config.json.bak")
+
+
 def save_config(config: GoveeConfig) -> None:
-    """Save config to ~/.config/govee-cli/config.json."""
+    """Save config to ~/.config/govee-cli/config.json.
+
+    The registry holds state the cloud cannot reproduce — segment calibrations,
+    static MACs, groups, device names — so a bad or interrupted save must be
+    recoverable:
+
+    * the current file is copied to ``backup_path()`` first, when it exists.
+      One rolling backup (the most recent previous version), overwritten each
+      save, not an accumulating pile.
+    * the new file is written to a sibling temp path and moved into place with
+      ``os.replace``, so a failure mid-serialization leaves the old config
+      intact instead of truncated to nothing.
+    """
     _CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     # Convert devices to serializable dict
@@ -391,8 +416,21 @@ def save_config(config: GoveeConfig) -> None:
     # Remove None values for cleanliness
     data = {k: v for k, v in data.items() if v is not None and v != ""}
 
-    with open(_CONFIG_PATH, "w") as f:
-        json.dump(data, f, indent=2)
+    # Keep the version we are about to replace before overwriting it. Copy
+    # rather than rename: a rename would leave no config at all if the write
+    # below failed, and the backup is a recovery point, not a handoff.
+    if _CONFIG_PATH.exists():
+        shutil.copy2(_CONFIG_PATH, backup_path())
+
+    tmp_path = _CONFIG_PATH.with_name(_CONFIG_PATH.name + ".tmp")
+    try:
+        with open(tmp_path, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp_path, _CONFIG_PATH)  # atomic: never a half-written config
+    except Exception:
+        # Serialization failed; the config on disk is still the good one.
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def get_default_mac() -> str | None:

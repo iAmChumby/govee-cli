@@ -45,7 +45,7 @@ def add(name: str, devices: str, save: bool) -> None:
             mac_list.append(mac)
         except DeviceNotConfigured as e:
             raise click.ClickException(
-                f"{e}. Add it with: govee-cli scan-http"
+                f"{e}. Add it with: govee-cli scan-http --sync"
             ) from e
 
     existing = cfg.groups.get(name, [])
@@ -181,7 +181,7 @@ def run(name: str, command: tuple[str, ...], adapter: str) -> None:
                 macs.append(ref.upper())
             else:
                 raise click.ClickException(
-                    f"Device '{ref}' not found. Run: govee-cli scan-http"
+                    f"Device '{ref}' not found. Run: govee-cli scan-http --sync"
                 ) from None
 
     cmd_str = " ".join(command)

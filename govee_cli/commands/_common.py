@@ -71,7 +71,7 @@ class Target:
         if not self.model:
             raise click.ClickException(
                 f"Device '{self.device_id}' has no model recorded. "
-                f"Run `govee-cli scan-http` to refresh the registry."
+                f"Run `govee-cli scan-http --sync` to refresh the registry."
             )
         return self.model
 

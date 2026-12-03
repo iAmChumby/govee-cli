@@ -436,7 +436,7 @@ def _check_device(device: str | None) -> None:
         resolve_device_ref(load_config(), device)
     except Exception as e:
         raise click.ClickException(
-            f"Device '{device}' not found: {e}. Run `govee-cli scan-http`."
+            f"Device '{device}' not found: {e}. Run `govee-cli scan-http --sync`."
         ) from e
 
 

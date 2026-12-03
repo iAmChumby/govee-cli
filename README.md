@@ -56,7 +56,7 @@ govee-cli temp 4000
 | `toggle <name> on\|off` | Device feature toggles (no arg lists them) |
 | `effect <file.json>` | Play a keyframe animation |
 | `scan` | Find nearby Govee BLE devices |
-| `scan-http` | Discover cloud devices and register them |
+| `scan-http [--sync]` | Discover cloud devices (read-only unless `--sync`) |
 | `state` | Read state without sending anything |
 | `info` | Print device capabilities and state |
 | `schedule list\|add\|remove` | Manage time-based rules |
@@ -79,10 +79,11 @@ Which transport carries a command depends on the **model**, not the command:
 
 The v1 API does not list every device — the H6022 is invisible to it — and it
 carries only power/brightness/color/temp, so it cannot reach scenes, segments or
-music at all. `scan-http` discovers over v2. Run it once to register everything:
+music at all. `scan-http` discovers over v2. Run it once to list them, and with
+`--sync` to register them in the local config (read-only without the flag):
 
 ```bash
-govee-cli scan-http
+govee-cli scan-http --sync
 govee-cli info --device "Shelf Lamp"
 ```
 
