@@ -412,3 +412,17 @@ class TestIsolation:
 
 def test_plug_commands_are_exactly_power() -> None:
     assert PLUG_COMMANDS == {"power on": True, "power off": False}
+
+
+def test_back_to_back_calls_never_see_a_stale_busy_slot() -> None:
+    """A slot is free the moment result() returns, so a tight loop never trips the cap."""
+    from govee_cli.plugs import service as service_mod
+
+    seen: list[BaseException] = []
+    for _ in range(200):
+        try:
+            service_mod._run_with_deadline("stale-slot-probe", lambda: 1, 2.0)
+        except service_mod._DriverBusy as exc:  # pragma: no cover - the bug
+            seen.append(exc)
+    assert seen == []
+    assert service_mod._INFLIGHT.get("stale-slot-probe", 0) == 0

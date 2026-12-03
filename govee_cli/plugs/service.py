@@ -147,15 +147,22 @@ def _run_with_deadline(
             )
             _EXECUTORS[driver_name] = executor
         _INFLIGHT[driver_name] = _INFLIGHT.get(driver_name, 0) + 1
+
+        def guarded() -> _T:
+            # Release inside the worker, before the result is published: a
+            # done-callback runs after future.result() has already returned,
+            # so back-to-back callers could see a slot that is really free as
+            # still busy. A timed-out call still holds its slot until it returns.
+            try:
+                return call()
+            finally:
+                _release(driver_name)
+
         try:
-            future = executor.submit(call)
+            future = executor.submit(guarded)
         except BaseException:
             _release_locked(driver_name)
             raise
-
-    # Added outside the lock: if the call already completed, the callback runs
-    # here immediately, which is exactly the decrement we owe it.
-    future.add_done_callback(lambda _future: _release(driver_name))
 
     try:
         return future.result(timeout=timeout_s)

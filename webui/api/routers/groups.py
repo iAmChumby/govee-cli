@@ -54,11 +54,9 @@ from ..schemas import GroupCreateRequest, GroupRunRequest
 router = APIRouter()
 
 # Mirrors commands/group.py: the service's own limit is four calls per driver,
-# and its in-flight counter is decremented by a done-callback that can lag the
-# `future.result()` return. Each of N group workers may briefly occupy two
-# slots (one finishing, one starting), so two workers is the largest N that can
-# never exceed the service's four.
-_GROUP_INFLIGHT_PER_DRIVER = max(1, MAX_INFLIGHT_PER_DRIVER // 2)
+# and it frees a slot before publishing the result, so four workers per driver
+# can never trip "driver busy".
+_GROUP_INFLIGHT_PER_DRIVER = MAX_INFLIGHT_PER_DRIVER
 
 #: Why a plug is skipped when the broadcast names a light-only command.
 PLUG_SKIP_REASON = "a plug only supports power"

@@ -43,11 +43,10 @@ if TYPE_CHECKING:
 
 
 # The service refuses a fifth simultaneous call per driver ("driver busy").
-# Its in-flight counter is decremented by a done-callback, which can run a
-# moment after `future.result()` returns — so each group worker may briefly
-# hold one finished call plus one new call. N workers can therefore occupy 2N
-# service slots; two is the largest N that can never exceed four.
-_GROUP_INFLIGHT_PER_DRIVER = max(1, MAX_INFLIGHT_PER_DRIVER // 2)
+# It frees a slot inside the worker before the result is published, so a
+# group worker never holds more than one slot: four workers per driver is the
+# most that can never trip the limit.
+_GROUP_INFLIGHT_PER_DRIVER = MAX_INFLIGHT_PER_DRIVER
 
 
 @click.group()
