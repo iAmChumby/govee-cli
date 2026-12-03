@@ -214,6 +214,21 @@ class TestMergeCloudDevice:
         assert merged.segment_calibration == CALIBRATION
         assert merged.static_mac == STATIC_MAC
 
+    def test_preserves_plug_kind_and_driver_fields(self) -> None:
+        existing = DeviceConfig(
+            model="H5083",
+            name="Christmas Tree",
+            kind="plug",
+            driver="govee",
+            driver_options={"cloud_device_id": "16:DA:7C:E8:B1:18:F2:9C"},
+        )
+
+        merged = merge_cloud_device(existing, "H5083", "Christmas Tree")
+
+        assert merged.kind == "plug"
+        assert merged.driver == "govee"
+        assert merged.driver_options == {"cloud_device_id": "16:DA:7C:E8:B1:18:F2:9C"}
+
     def test_keeps_local_name_when_cloud_has_none(self) -> None:
         existing = DeviceConfig(model="H6004", name="Hall")
 
