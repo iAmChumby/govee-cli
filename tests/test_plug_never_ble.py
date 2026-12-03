@@ -119,3 +119,19 @@ def test_the_ad_hoc_ble_fallback_still_works_for_unregistered_refs(
         transport.BLE,
     )
     assert ble_client_spy.constructed == 0
+
+
+def test_sidecar_refuses_an_unregistered_cloud_id_instead_of_ble() -> None:
+    """A deleted plug's id (8 octets) must 404, never become an ad-hoc BLE address."""
+    from webui.api.deps import resolve_ref
+
+    with pytest.raises(Exception) as excinfo:
+        resolve_ref(GoveeConfig(), "16:DA:7C:E8:B1:18:F2:9C")
+    assert getattr(excinfo.value, "status", None) == 404
+
+
+def test_sidecar_still_accepts_an_ad_hoc_six_octet_mac() -> None:
+    from webui.api.deps import resolve_ref
+
+    resolved = resolve_ref(GoveeConfig(), "AA:BB:CC:DD:EE:FF")
+    assert resolved.device_cfg is None and resolved.transport == "ble"

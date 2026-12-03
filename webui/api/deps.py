@@ -266,9 +266,12 @@ def resolve_ref(cfg: GoveeConfig, ref: str | None) -> Resolved:
     try:
         mac, device_cfg = resolve_device_ref(cfg, ref)
     except DeviceNotConfigured as e:
-        if _MAC_PATTERN.match(ref) or _HTTP_ID_PATTERN.match(ref):
-            # Same fallback as resolve_target(): an ad-hoc address is still
-            # drivable over BLE even though the registry has never seen it.
+        if _MAC_PATTERN.match(ref):
+            # A bare 6-octet MAC is still drivable over BLE even though the
+            # registry has never seen it. An unregistered 8-octet cloud id is
+            # not: cutting it to its last six octets is how a stale id once
+            # sent GATT packets to real bedroom hardware, and a deleted plug's
+            # id has exactly that shape. It falls through to 404.
             return Resolved(
                 device_id=ref.upper(), model=None, transport=BLE, config=cfg,
                 device_cfg=None,
