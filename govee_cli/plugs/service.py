@@ -62,6 +62,39 @@ BUSY_DETAIL = f"driver busy: {MAX_INFLIGHT_PER_DRIVER} calls still running"
 #: The commands a plug supports. Anything else is a light-only command.
 PLUG_COMMANDS: dict[str, bool] = {"power on": True, "power off": False}
 
+#: What a rule targeting a plug may say instead. One wording, used by the CLI
+#: validator, the sidecar validator and the firing path — a rule file edited by
+#: hand must fail with the same sentence it would have been saved with.
+PLUG_RULE_COMMAND_ERROR = "a plug rule takes 'power on' or 'power off'"
+
+
+def normalise_plug_command(command: str | None) -> str:
+    """``"  Power   OFF "`` -> ``"power off"``; the form ``PLUG_COMMANDS`` keys use.
+
+    Whitespace and case carry no meaning in a rule command, for plugs or lights
+    (the light path lowercases its verb too). Normalising here, once, keeps save
+    validation and firing agreed on what a command is.
+    """
+    return " ".join((command or "").split()).lower()
+
+
+def validate_plug_rule(
+    cfg: GoveeConfig, device: str | None, command: str
+) -> str | None:
+    """The save-time rule for a plug target: error text, or ``None``.
+
+    ``None`` means "nothing to say": the device is not a configured plug, so the
+    light validation (elsewhere, unchanged) owns it. A plug's rule must carry one
+    of :data:`PLUG_COMMANDS` — a brightness or colour rule against a relay is a
+    mistake worth catching at save, not at 05:00.
+    """
+    if resolve_plug(cfg, device) is None:
+        return None
+    if normalise_plug_command(command) in PLUG_COMMANDS:
+        return None
+    return PLUG_RULE_COMMAND_ERROR
+
+
 _T = TypeVar("_T")
 
 

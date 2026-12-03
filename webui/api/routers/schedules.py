@@ -30,7 +30,7 @@ from govee_cli.schedule.scheduler import RuleState, ScheduleRule
 
 from .. import external_schedule
 from ..deps import TTLCache, get_config, run_blocking
-from ..errors import ApiError, not_found
+from ..errors import ApiError, bad_request, not_found
 from ..schemas import (
     ScheduleLastFireOut,
     ScheduleListOut,
@@ -266,12 +266,19 @@ def _build_list(lock_status: Any) -> ScheduleListOut:
 def _check_targets(body: ScheduleWriteRequest) -> None:
     """A device or room scene must exist when the rule is saved, not at 07:00 on a Tuesday."""
     if body.device:
+        cfg = get_config()
         try:
-            resolve_device_ref(get_config(), body.device)
+            resolve_device_ref(cfg, body.device)
         except Exception as e:
             raise not_found(
                 f"Device '{body.device}' not found: {e}. Run `govee-cli scan-http --sync`."
             ) from e
+        # A plug rule carries a power command only; lights are validated elsewhere.
+        from govee_cli.plugs.service import validate_plug_rule
+
+        problem = validate_plug_rule(cfg, body.device, body.command)
+        if problem:
+            raise bad_request(problem)
     if body.room_scene is not None and body.room_scene.strip():
         if body.room_scene not in room_scenes.list_scenes():
             raise not_found(f"Room scene '{body.room_scene}' not found.")
