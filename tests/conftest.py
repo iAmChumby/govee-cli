@@ -44,6 +44,9 @@ Inventory of state paths and where each is redirected:
     active-mode.json       ledger.LEDGER_PATH / LEDGER_LOCK_PATH
     request-meter.json     request_meter.METER_PATH / METER_LOCK_PATH
     room-scenes.json       room_scenes.ROOM_SCENES_PATH / ROOM_SCENES_LOCK_PATH
+    secrets.json           plugs.secrets.SECRETS_PATH (plug driver credentials)
+    drivers/               plugs.secrets.DROPIN_DIR (drop-in driver code)
+    driver-state/          plugs.secrets.DRIVER_STATE_DIR (driver caches)
     crontab.snapshot       external_schedule.SNAPSHOT_PATH (read-only)
     .env                   envfile._candidates (read-only)
 
@@ -56,6 +59,7 @@ import pytest
 
 from govee_cli import config as config_mod
 from govee_cli import envfile, http, http_v2, ledger, request_meter, room_scenes
+from govee_cli.plugs import secrets as plug_secrets
 from govee_cli.schedule import owner, scheduler
 from webui.api import external_schedule
 from webui.api import mock as mock_mod
@@ -80,6 +84,12 @@ def _isolate_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(envfile, "_candidates", lambda: [tmp_path / ".env"])
     monkeypatch.setattr(external_schedule, "SNAPSHOT_PATH", tmp_path / "crontab.snapshot")
+    # --- smart plugs: credentials, drop-in drivers, driver caches ---
+    # Secrets are the last file a test run may touch for real: a fabricated
+    # credential is invisible until a driver fails to log in with it.
+    monkeypatch.setattr(plug_secrets, "SECRETS_PATH", tmp_path / "secrets.json")
+    monkeypatch.setattr(plug_secrets, "DROPIN_DIR", tmp_path / "drivers")
+    monkeypatch.setattr(plug_secrets, "DRIVER_STATE_DIR", tmp_path / "driver-state")
     if mock_mod._tmp_dir is not None:
         # tests/test_webui_api.py builds the sidecar once per module, and
         # mock.install() has already redirected the paths below into its own

@@ -3,7 +3,8 @@
 Enabled by ``GOVEE_WEBUI_MOCK=1``. Three jobs:
 
 1. Redirect every on-disk path the library writes (user config, schedule file,
-   scene cache, active-mode ledger, request meter, room scenes) to a temp dir
+   scene cache, active-mode ledger, request meter, room scenes, plug driver
+   secrets and driver state) to a temp dir
    *before first use*, so a demo run can never touch real
    ``~/.config/govee-cli`` files. This patches the module-level constants the
    library reads at call time — it must happen before the first
@@ -50,6 +51,7 @@ from govee_cli import ledger as ledger_mod
 from govee_cli import request_meter as request_meter_mod
 from govee_cli import room_scenes as room_scenes_mod
 from govee_cli.http_v2 import Capability, DIYScene, Scene, V2Device
+from govee_cli.plugs import secrets as plug_secrets_mod
 from govee_cli.schedule import owner as owner_mod
 from govee_cli.schedule import scheduler as scheduler_mod
 from govee_cli.transport import MODEL_SPECS
@@ -382,6 +384,9 @@ def install() -> pathlib.Path:
         "schedule_state_path": scheduler_mod.SCHEDULE_STATE_PATH,
         "owner_path": owner_mod.OWNER_PATH,
         "owner_lock_path": owner_mod.OWNER_LOCK_PATH,
+        "secrets_path": plug_secrets_mod.SECRETS_PATH,
+        "dropin_dir": plug_secrets_mod.DROPIN_DIR,
+        "driver_state_dir": plug_secrets_mod.DRIVER_STATE_DIR,
     })
     config_mod._CONFIG_PATH = _tmp_dir / "config.json"
     scheduler_mod.SCHEDULE_DIR = _tmp_dir
@@ -403,6 +408,15 @@ def install() -> pathlib.Path:
     scheduler_mod.SCHEDULE_STATE_PATH = _tmp_dir / "schedule-state.json"
     owner_mod.OWNER_PATH = _tmp_dir / "scheduler-owner.json"
     owner_mod.OWNER_LOCK_PATH = _tmp_dir / "scheduler-owner.json.lock"
+    # Plug driver state (smart-plugs). The drop-in directory is created empty so
+    # mock mode never imports a driver from the user's real ``drivers/`` — that
+    # is user code running inside the demo sidecar, and its credentials are the
+    # user's real ones.
+    plug_secrets_mod.SECRETS_PATH = _tmp_dir / "secrets.json"
+    plug_secrets_mod.DROPIN_DIR = _tmp_dir / "drivers"
+    plug_secrets_mod.DROPIN_DIR.mkdir(parents=True, exist_ok=True)
+    plug_secrets_mod.DRIVER_STATE_DIR = _tmp_dir / "driver-state"
+    plug_secrets_mod.DRIVER_STATE_DIR.mkdir(parents=True, exist_ok=True)
 
     _seed_config(config_mod._CONFIG_PATH)
     _seed_schedules(scheduler_mod.SCHEDULE_FILE)
@@ -430,6 +444,9 @@ def uninstall() -> None:
     scheduler_mod.SCHEDULE_STATE_PATH = _originals["schedule_state_path"]
     owner_mod.OWNER_PATH = _originals["owner_path"]
     owner_mod.OWNER_LOCK_PATH = _originals["owner_lock_path"]
+    plug_secrets_mod.SECRETS_PATH = _originals["secrets_path"]
+    plug_secrets_mod.DROPIN_DIR = _originals["dropin_dir"]
+    plug_secrets_mod.DRIVER_STATE_DIR = _originals["driver_state_dir"]
     shutil.rmtree(_tmp_dir, ignore_errors=True)
     _tmp_dir = None
     _originals.clear()
