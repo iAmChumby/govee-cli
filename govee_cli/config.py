@@ -145,6 +145,11 @@ class GoveeConfig:
     # Driver-level options, keyed by driver name (e.g. {"tplink-cloud": {...}}).
     # Opaque to the core; passed to the driver when it is instantiated.
     plug_drivers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Device entries that could not be loaded (a plug with no driver, an
+    # unknown kind, a malformed plug key), kept verbatim so a save writes them
+    # back untouched. load_config runs on every command, wake-ramp's included:
+    # one bad entry must cost that entry, never every command.
+    unloadable_devices: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 _CONFIG_PATH = pathlib.Path.home() / ".config" / "govee-cli" / "config.json"
@@ -372,13 +377,17 @@ def load_config() -> GoveeConfig:
     # Parse devices dict
     raw_devices = raw.get("devices", {})
     devices: dict[str, DeviceConfig] = {}
+    unloadable: dict[str, dict[str, Any]] = {}
     for key, device_data in raw_devices.items():
-        raw_kind = device_data.get("kind", "light")
-        if raw_kind not in ("light", "plug"):
-            raise ValueError(
-                f"device '{key}' has unknown kind {raw_kind!r}; "
-                f"expected 'light' or 'plug'"
+        problem = _unloadable_reason(key, device_data)
+        if problem is not None:
+            print(
+                f"govee-cli: warning: skipping device '{key}' in {_CONFIG_PATH}: {problem}",
+                file=sys.stderr,
             )
+            unloadable[key] = device_data
+            continue
+        raw_kind = device_data.get("kind", "light")
         kind: Literal["light", "plug"] = "plug" if raw_kind == "plug" else "light"
 
         model = device_data.get("model", "")
@@ -435,7 +444,29 @@ def load_config() -> GoveeConfig:
         groups=raw.get("groups", {}),
         devices=devices,
         plug_drivers=dict(raw.get("plug_drivers") or {}),
+        unloadable_devices=unloadable,
     )
+
+
+def _unloadable_reason(key: str, device_data: Any) -> str | None:
+    """Why a raw device entry cannot be loaded, or None if it can.
+
+    Only the plug-era shapes are judged here; light entries load exactly as
+    they did before plugs existed.
+    """
+    if not isinstance(device_data, dict):
+        return "entry is not an object"
+    raw_kind = device_data.get("kind", "light")
+    if raw_kind not in ("light", "plug"):
+        return f"unknown kind {raw_kind!r}; expected 'light' or 'plug'"
+    if raw_kind == "plug":
+        if not device_data.get("driver"):
+            return f"plug '{key}' has no driver"
+        try:
+            _validate_plug_key(key)
+        except Exception as exc:  # InvalidMACAddress
+            return str(exc)
+    return None
 
 
 def backup_path() -> pathlib.Path:
@@ -494,6 +525,10 @@ def save_config(config: GoveeConfig) -> None:
             for k, v in entry.items()
             if v is not None and v != ""
         }
+
+    for key, raw_entry in config.unloadable_devices.items():
+        # Written back verbatim; a loaded device of the same key wins.
+        devices_data.setdefault(key, raw_entry)
 
     data = {
         "version": CONFIG_VERSION,

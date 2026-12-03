@@ -140,17 +140,30 @@ class TestValidation:
         assert cfg.devices["tplink-cloud:8006ABCD"].model == "HS103"
         assert cfg.devices["tplink-cloud:8006ABCE"].model == "H5083"
 
-    def test_plug_without_driver_is_rejected_on_load(self, config_path) -> None:
-        _write_config(config_path, {"tplink-cloud:8006ABCD": _plug(driver=None)})
+    # A bad plug entry must cost that entry, never every command: load_config
+    # runs on every invocation, including the 06:30 wake-ramp.
+    @pytest.mark.parametrize(
+        ("key", "entry", "why"),
+        [
+            ("tplink-cloud:8006ABCD", _plug(driver=None), "has no driver"),
+            ("tplink_cloud:8006ABCD", _plug(), "tplink_cloud:8006ABCD"),
+            ("tplink-cloud:8006ABCE", {**_plug(), "kind": "Plug"}, "unknown kind"),
+        ],
+    )
+    def test_bad_plug_entry_is_skipped_lights_still_load_and_save_keeps_it(
+        self, config_path, capsys, key, entry, why
+    ) -> None:
+        light = "6D:19:DD:6E:86:46:44:0C"
+        _write_config(config_path, {light: {"model": "H6056", "name": "Light Bars"}, key: entry})
 
-        with pytest.raises(ValueError, match="plug .* has no driver"):
-            load_config()
+        cfg = load_config()
 
-    def test_plug_with_invalid_key_is_rejected_on_load(self, config_path) -> None:
-        _write_config(config_path, {"tplink_cloud:8006ABCD": _plug()})
-
-        with pytest.raises(InvalidMACAddress):
-            load_config()
+        assert light in cfg.devices
+        assert key not in cfg.devices
+        assert why in capsys.readouterr().err
+        save_config(cfg)
+        saved = json.loads(config_path.read_text())["devices"]
+        assert saved[key] == entry
 
     def test_plug_may_use_a_govee_cloud_id_as_its_key(self, config_path) -> None:
         govee_plug = "16:DA:7C:E8:B1:18:F2:9C"
@@ -262,3 +275,23 @@ def test_save_refuses_a_driverless_plug(config_path) -> None:
     cfg.devices["tplink-cloud:X"] = DeviceConfig(model="HS103", kind="plug", driver=None)
     with pytest.raises(ValueError, match="has no driver"):
         save_config(cfg)
+
+
+def test_cli_light_command_survives_a_broken_plug_entry(config_path) -> None:
+    """The post-deploy check (and wake-ramp's device) keeps working."""
+    from click.testing import CliRunner
+
+    from govee_cli.cli import main
+
+    _write_config(
+        config_path,
+        {
+            "6D:19:DD:6E:86:46:44:0C": {"model": "H6056", "name": "Light Bars"},
+            "tplink-cloud:X": _plug(driver=None),
+        },
+    )
+    result = CliRunner().invoke(main, ["info", "--device", "Light Bars"])
+    # info goes on to a live cloud read (no API key here); what matters is that
+    # config loaded and the light resolved instead of a ValueError on load.
+    assert not isinstance(result.exception, ValueError), result.exception
+    assert "Device: Light Bars" in result.output

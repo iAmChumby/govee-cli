@@ -408,6 +408,13 @@ class PlugService:
             return PlugState(on=None, detail="driver returned an invalid state")
         if result.on is not True and result.on is not False and result.on is not None:
             return PlugState(on=None, detail="driver returned an invalid state")
+        if result.online is False and result.on is not None:
+            # A cloud reports the last value it heard from an offline plug.
+            # That is history, not state: unknown, with the stale value named.
+            last = "on" if result.on else "off"
+            return PlugState(
+                on=None, online=False, detail=f"offline (last reported {last})"
+            )
         return result
 
     def display_state(self, target: PlugTarget) -> dict[str, Any]:

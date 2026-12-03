@@ -475,3 +475,12 @@ class TestReadbackSettle:
         result = svc.power(target, False, source="cli")
         assert (result.ok, result.state.on) == (True, True)  # the truth, not the wish
         assert _no_plug_readback_settle_sleep == [1.5, 2.5, 3.0]
+
+
+def test_offline_plug_reading_is_unknown_not_its_stale_value(driver_name: str) -> None:
+    svc, target, _ = build_service(
+        driver_name, state_result=PlugState(on=True, online=False)
+    )
+    state = svc.state(target)
+    assert (state.on, state.online) == (None, False)
+    assert state.detail == "offline (last reported on)"
