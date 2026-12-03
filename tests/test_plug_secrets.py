@@ -192,3 +192,12 @@ def test_conftest_redirects_state_paths_under_tmp_home():
         secrets_mod.DRIVER_STATE_DIR,
     ):
         assert str(path).startswith(str(tmp_home)), path
+
+
+def test_non_utf8_secrets_file_reads_as_none() -> None:
+    """A corrupt (non-UTF-8) file is "no secret", never a traceback."""
+    from govee_cli.plugs import secrets as secrets_mod
+
+    secrets_mod.SECRETS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    secrets_mod.SECRETS_PATH.write_bytes(b"\xff\xfe\x00garbage")
+    assert secrets_mod.secrets_for("tplink-cloud").get("email") is None

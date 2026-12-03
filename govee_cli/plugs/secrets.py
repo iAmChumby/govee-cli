@@ -75,7 +75,7 @@ def _read_document(*, strict: bool = False) -> dict:
             raw = json.load(f)
     except FileNotFoundError:
         return {}
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # ValueError covers JSON and UTF-8 decode errors
         if strict:
             raise ValueError(
                 f"{SECRETS_PATH} could not be read as JSON ({exc}); "

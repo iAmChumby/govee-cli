@@ -139,5 +139,7 @@ class PlugDriver(Protocol):
     def get_state(self, plug: PlugRef) -> PlugState:
         """Read the plug's state. Unreadable means ``PlugState(on=None)``."""
 
-    def discover(self) -> list[DiscoveredPlug]:
-        """List plugs this driver can see. Optional."""
+    # ``discover(self) -> list[DiscoveredPlug]`` is optional and deliberately
+    # not a Protocol member: declaring it here would make every driver that
+    # cannot enumerate its plugs fail to satisfy the type. Callers check with
+    # ``getattr(driver, "discover", None)``.
