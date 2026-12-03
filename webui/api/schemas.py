@@ -390,13 +390,19 @@ class RoomSceneRestoreRequest(BaseModel):
 class AuthoredDeviceIn(BaseModel):
     """One device in a hand-authored room scene (issue #2, G7).
 
-    ``power=False`` stores mode ``off``. Otherwise ``mode`` picks exactly one of
-    colour (``color`` hex), white (``color_temp_k``, within the model's
-    temp_min..temp_max; the route checks against MODEL_SPECS), or DIY
-    (``diy_value`` + ``diy_name``; the route checks the model has cloud_diy).
+    A light row uses ``device_id`` (or a name). ``power=False`` stores mode
+    ``off``; otherwise ``mode`` picks exactly one of colour (``color`` hex),
+    white (``color_temp_k``, within the model's temp_min..temp_max; the route
+    checks against MODEL_SPECS), or DIY (``diy_value`` + ``diy_name``; the route
+    checks the model has cloud_diy).
+
+    A plug row uses ``device`` and ``power`` only: ``{"device": "<ref>",
+    "power": true|false}``. Carrying any light field on it is rejected, because
+    a plug has no brightness, colour, temperature or scene to store.
     """
 
-    device_id: str = Field(min_length=1)
+    device_id: str | None = Field(default=None, min_length=1)
+    device: str | None = Field(default=None, min_length=1)
     power: bool = True
     brightness: int = Field(default=50, ge=1, le=100)
     mode: Literal["colour", "white", "diy"] | None = "white"
@@ -407,6 +413,21 @@ class AuthoredDeviceIn(BaseModel):
 
     @model_validator(mode="after")
     def _mode_fields(self) -> AuthoredDeviceIn:
+        if self.device is not None:
+            if self.device_id is not None:
+                raise ValueError(
+                    f"{self.device}: give either device (a plug) or device_id "
+                    f"(a light), not both."
+                )
+            extra = sorted(self.model_fields_set - {"device", "power"})
+            if extra:
+                raise ValueError(
+                    f"{self.device}: a plug entry carries only device and power; "
+                    f"remove {', '.join(extra)}."
+                )
+            return self
+        if self.device_id is None:
+            raise ValueError("device_id is required for a light entry.")
         if not self.power:
             return self
         if self.mode is None:

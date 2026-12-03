@@ -24,6 +24,7 @@ from fastapi import APIRouter, Request
 from govee_cli import ledger, room_restore, room_scenes
 from govee_cli.config import GoveeConfig, resolve_device_ref
 from govee_cli.exceptions import DeviceNotConfigured
+from govee_cli.plugs.service import PlugService, resolve_plug
 from govee_cli.room_scenes import CapturedDevice, RoomScene
 from govee_cli.transport import get_spec
 
@@ -91,8 +92,47 @@ async def capture_room(request: Request, body: RoomSceneCaptureRequest) -> dict[
     cfg = await run_blocking(get_config)
     captured: list[CapturedDevice] = []
     unknown_refs: list[str] = []
+    plug_service: PlugService | None = None
 
-    for mac, _dev_cfg in sorted(cfg.devices.items()):
+    for mac, dev_cfg in sorted(cfg.devices.items()):
+        # Kind first. resolve_ref deliberately rejects a plug with a 400 (its
+        # MAC-shaped id must never reach the BLE fallback), and a capture is
+        # not a light route: a plug in the room must not abort the whole
+        # capture for every other device.
+        if dev_cfg.kind == "plug":
+            if plug_service is None:
+                plug_service = _plug_service(cfg)
+            plug = resolve_plug(cfg, mac)
+            if plug is None:
+                # Unreachable for a kind=="plug" key; treat as unreadable rather
+                # than inventing a power state.
+                mode, power = "unknown", None
+            else:
+                plug_state = await run_blocking(plug_service.state, plug)
+                if plug_state.on is True:
+                    mode, power = "basic", True
+                elif plug_state.on is False:
+                    mode, power = "off", False
+                else:
+                    # Never False for "could not tell": that is the bug the
+                    # ledger and the plug service both exist to prevent.
+                    mode, power = "unknown", None
+            captured.append(CapturedDevice(
+                device_id=mac,
+                model=dev_cfg.model or "",
+                power=power,
+                brightness=None,
+                color=None,
+                color_temp_k=None,
+                mode=mode,
+                label=None,
+                payload=None,
+                kind="plug",
+            ))
+            if mode == "unknown":
+                unknown_refs.append(dev_cfg.name or mac)
+            continue
+
         target = resolve_ref(cfg, mac)
         try:
             raw = await read_state(request, target)
@@ -276,21 +316,56 @@ def _unprocessable(message: str) -> ApiError:
     return ApiError(422, "unprocessable", message)
 
 
+def _plug_service(cfg: GoveeConfig) -> PlugService:
+    """The CLI's service, sharing its registry seam with `plug` commands."""
+    from govee_cli.commands.plug import _service
+
+    return _service(cfg)
+
+
 def _authored_to_captured(cfg: GoveeConfig, rows: list[AuthoredDeviceIn]) -> list[CapturedDevice]:
-    """Validate hand-authored rows against the registry and model specs (422)."""
+    """Validate hand-authored rows against the registry and model specs (422).
+
+    A plug row uses the ``{"device": <ref>, "power": bool}`` shape; a light row
+    uses ``device_id`` plus brightness and a mode. The two shapes never mix:
+    resolving kind first is what keeps a plug's MAC-shaped id out of the light
+    path and keeps a light from being stored with a plug's fields.
+    """
     out: list[CapturedDevice] = []
     seen: set[str] = set()
     for row in rows:
+        ref = row.device or row.device_id or ""
         try:
-            mac, device_cfg = resolve_device_ref(cfg, row.device_id)
+            mac, device_cfg = resolve_device_ref(cfg, ref)
         except DeviceNotConfigured:
-            raise _unprocessable(f"{row.device_id}: device is not registered.") from None
+            raise _unprocessable(f"{ref}: device is not registered.") from None
         if mac in seen:
-            raise _unprocessable(f"{row.device_id}: listed more than once.")
+            raise _unprocessable(f"{ref}: listed more than once.")
         seen.add(mac)
         model = device_cfg.model
         spec = get_spec(model)
         label = device_cfg.name or mac
+
+        if row.device is not None:
+            if device_cfg.kind != "plug":
+                raise _unprocessable(
+                    f"{label}: '{row.device}' is a light; a light entry uses "
+                    f"device_id, brightness and a mode."
+                )
+            try:
+                out.append(room_scenes.captured_from_authored(
+                    {"device": mac, "power": row.power}, model
+                ))
+            except ValueError as e:
+                raise _unprocessable(str(e)) from None
+            continue
+
+        if device_cfg.kind == "plug":
+            raise _unprocessable(
+                f"{label}: a plug entry carries only device and power "
+                f'(e.g. {{"device": "{mac}", "power": true}}).'
+            )
+
         if row.power and row.mode == "white":
             if spec is None:
                 raise _unprocessable(

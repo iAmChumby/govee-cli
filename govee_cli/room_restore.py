@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from govee_cli.http import GoveeHTTP
     from govee_cli.http_v2 import GoveeHTTPv2
     from govee_cli.ledger import Source
+    from govee_cli.plugs.service import PlugService
     from govee_cli.room_scenes import CapturedDevice, RoomScene
 
 logger = structlog.get_logger(__name__)
@@ -74,6 +75,9 @@ class RestoreClients:
     # False in the sidecar's mock mode: mock fakes only the HTTP clients, so a
     # BLE step there would be a real GATT write. Such steps error instead.
     allow_ble: bool = True
+    # Built on demand for the first plug step when None. Injectable so a test
+    # (or an embedding caller) can supply a service with its own registry.
+    plug_service: PlugService | None = None
 
 
 class _StepError(Exception):
@@ -139,6 +143,11 @@ def _restore_device(cfg: GoveeConfig, clients: RestoreClients, device: CapturedD
     if len(steps) == 1 and steps[0].skipped_reason is not None:
         return DeviceResult(label, device_id, True, skipped_reason=steps[0].skipped_reason)
 
+    # Kind decides the path before transport. A plug has no light transport at
+    # all, and its MAC-shaped id must never reach resolve_target's BLE fallback.
+    if device.kind == "plug" or any(s.device_kind == "plug" for s in steps):
+        return _restore_plug(cfg, clients, device, steps, source, label)
+
     try:
         cloud_id, model, transport = resolve_target(cfg, device_id)
     except ClickException as e:
@@ -173,6 +182,38 @@ def _restore_device(cfg: GoveeConfig, clients: RestoreClients, device: CapturedD
     except Exception:
         logger.warning("room_restore.ledger.failed", device_id=device_id)
     return DeviceResult(label, device_id, True, notes=notes)
+
+
+def _restore_plug(cfg: GoveeConfig, clients: RestoreClients, device: CapturedDevice,
+                  steps: list[RestoreStep], source: Source, label: str) -> DeviceResult:
+    """One plug, one power call, through PlugService.
+
+    A failed plug is this device's failure and nothing else: the driver may be
+    offline or hang, which the service already turns into ``ok=False`` with a
+    reason. The executor never raises out of it, so the other devices in the
+    scene still restore. PlugService owns the ledger write on success (the
+    same entry lights get), so there is no second write here.
+    """
+    from govee_cli.plugs.service import PlugService, resolve_plug
+
+    target = resolve_plug(cfg, device.device_id)
+    if target is None:
+        return DeviceResult(label, device.device_id, False,
+                            error=f"plug '{device.device_id}' is no longer registered")
+    power_steps = [s for s in steps if s.kind == "power" and s.skipped_reason is None]
+    if len(power_steps) != 1:
+        return DeviceResult(label, device.device_id, False,
+                            error="a plug restore needs exactly one power step")
+
+    service = clients.plug_service or PlugService(cfg)
+    try:
+        result = service.power(target, bool(power_steps[0].args["on"]), source=source)
+    except Exception as e:  # a service call is never allowed to abort the scene
+        return DeviceResult(label, device.device_id, False, error=_message(e))
+    if not result.ok:
+        return DeviceResult(label, device.device_id, False,
+                            error=result.error or "plug power failed")
+    return DeviceResult(label, device.device_id, True)
 
 
 def _is_transport_failure(e: Exception) -> bool:

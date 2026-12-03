@@ -54,17 +54,26 @@ class CapturedDevice:
     `ledger.read_one()` — this module never guesses a mode, it only ever
     transcribes what the ledger already recorded (or "unknown" when there was
     no entry, per the ledger's own contract).
+
+    A plug (`kind == "plug"`) has no brightness, colour or scene: its `mode` is
+    "basic" (on), "off", or "unknown" when its state was unreadable at capture.
+    `power` is then True/False/None — None means "could not tell", and it is
+    never written as False, because a room scene that replayed that as "off"
+    would turn a plug off on the strength of a failed read.
     """
 
     device_id: str
     model: str
-    power: bool
-    brightness: int
+    power: Optional[bool]
+    brightness: Optional[int]
     color: Optional[list[int]]
     color_temp_k: Optional[int]
     mode: Mode
     label: Optional[str]
     payload: Optional[dict]
+    # Last so every pre-existing positional construction still means what it
+    # did. Files written before plugs existed have no "kind" and load as light.
+    kind: Literal["light", "plug"] = "light"
 
 
 @dataclass(frozen=True)
@@ -90,6 +99,9 @@ class RestoreStep:
     `skipped_reason` is None for every step that should actually be executed;
     when it is set, `args` is empty and the caller must not issue any client
     call for this step.
+
+    `device_kind` says which executor owns the step: a plug step goes to
+    PlugService.power and must never reach the light transport path.
     """
 
     device_id: str
@@ -97,6 +109,7 @@ class RestoreStep:
     kind: str
     args: dict
     skipped_reason: Optional[str]
+    device_kind: Literal["light", "plug"] = "light"
 
 
 def _empty_document() -> dict:
@@ -131,6 +144,8 @@ def _captured_device_from_dict(raw: dict) -> Optional[CapturedDevice]:
             mode=raw["mode"],
             label=raw.get("label"),
             payload=raw.get("payload"),
+            # Every file written before smart plugs has no "kind" and is a light.
+            kind="plug" if raw.get("kind") == "plug" else "light",
         )
     except (KeyError, TypeError):
         return None
@@ -183,12 +198,25 @@ def save_scene(name: str, devices: list[CapturedDevice]) -> None:
         logger.warning("room_scenes.save_scene.failed", name=name)
 
 
+def _device_entry(device: CapturedDevice) -> dict:
+    """One device as stored in room-scenes.json.
+
+    The ``kind`` key is written only for a plug: a light row must re-save
+    byte-identically to what releases before smart plugs wrote, and every
+    reader treats a missing ``kind`` as ``light`` anyway.
+    """
+    data = asdict(device)
+    if device.kind != "plug":
+        data.pop("kind", None)
+    return data
+
+
 def _scene_entry(scene_created_at: str, devices: list[CapturedDevice], source: str,
                  note: Optional[str]) -> dict:
     entry: dict = {
         "created_at": scene_created_at,
         "source": source,
-        "devices": [asdict(d) for d in devices],
+        "devices": [_device_entry(d) for d in devices],
     }
     if note is not None:
         entry["note"] = note
@@ -284,9 +312,24 @@ def replace_authored_scene(name: str, devices: list[CapturedDevice]) -> Optional
 
 def captured_from_authored(device: dict, model: str) -> CapturedDevice:
     """Turn an AuthoredDeviceIn-shaped dict into the CapturedDevice the executor
-    already knows how to replay. power False -> mode "off"; colour -> "basic"
-    with a colour; white -> "basic" with a colour temperature; DIY -> "diy" with
-    the stored value. Brightness is always kept."""
+    already knows how to replay.
+
+    A plug entry is the shape ``{"device": <ref>, "power": bool}``: it becomes
+    ``kind="plug"`` with mode "basic"/"off" and no brightness. A light entry
+    uses ``device_id``: power False -> mode "off"; colour -> "basic" with a
+    colour; white -> "basic" with a colour temperature; DIY -> "diy" with the
+    stored value. Brightness is always kept for a light.
+    """
+    plug_ref = device.get("device")
+    if device.get("kind") == "plug" or plug_ref:
+        power = bool(device.get("power", True))
+        return CapturedDevice(
+            device_id=plug_ref or device["device_id"], model=model, power=power,
+            brightness=None, color=None, color_temp_k=None,
+            mode="basic" if power else "off", label=None, payload=None,
+            kind="plug",
+        )
+
     device_id = device["device_id"]
     brightness = int(device.get("brightness", 50))
     if not device.get("power", True):
@@ -395,6 +438,9 @@ def plan_restore(scene: RoomScene) -> list[RestoreStep]:
     models, so setting it before the mode step would just have it clobbered).
 
     Dispatch on captured `mode`:
+      plug             exactly one power step — on for "basic", off for "off";
+                       "unknown" is skipped with the plug's own stated reason.
+                       A plug never gets a brightness, colour or scene step.
       off              power off, nothing else
       basic            power on, then colour OR temp (never both — captured
                        mutually exclusively, same as the device itself), then
@@ -422,6 +468,35 @@ def plan_restore(scene: RoomScene) -> list[RestoreStep]:
 
 def _plan_device(device: CapturedDevice) -> list[RestoreStep]:
     device_id, model = device.device_id, device.model
+
+    if device.kind == "plug":
+        # A plug has one command. Its captured mode already encodes the only
+        # thing there is to restore; anything else is a corrupt row, and
+        # guessing power from it would be the same sin as guessing a mode.
+        if device.mode == "unknown":
+            return [
+                RestoreStep(
+                    device_id, model, "unknown", {},
+                    skipped_reason="plug state was unreadable at capture",
+                    device_kind="plug",
+                )
+            ]
+        if device.mode == "off":
+            on = False
+        elif device.mode == "basic":
+            on = True
+        else:
+            return [
+                RestoreStep(
+                    device_id, model, "unknown", {},
+                    skipped_reason=f"a plug cannot restore mode {device.mode!r}",
+                    device_kind="plug",
+                )
+            ]
+        return [
+            RestoreStep(device_id, model, "power", {"on": on}, None,
+                        device_kind="plug")
+        ]
 
     if device.mode == "off":
         return [RestoreStep(device_id, model, "power", {"on": False}, None)]
