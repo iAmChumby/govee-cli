@@ -46,7 +46,7 @@ export function PlugPlate({ device }: { device: DeviceSummary }) {
         <StatusDot tone={dotTone} label={dotLabel} />
         <Link
           href={href}
-          className="min-w-0 flex-1 break-words text-title-sm font-medium leading-tight text-hi hover:underline hover:underline-offset-4 pointer-coarse:py-2"
+          className="min-w-0 flex-1 break-words text-title-sm font-medium leading-tight text-hi hover:underline hover:underline-offset-4 pointer-coarse:py-3.5"
         >
           {name}
         </Link>
