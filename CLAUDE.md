@@ -722,11 +722,9 @@ Do small or tightly coupled changes directly. Every non-trivial change then gets
 2. **Community consensus** — Check Home Assistant issues, GitHub issues
 3. **Only then capture** — If existing docs insufficient, use btmon/hcidump
 
-**The H6008 lesson:** The working implementation was already documented in sisiphamus/govee-controller. Should have looked there immediately instead of trying to capture fresh traffic.
-
 ### Debugging Discipline
 
-**Systematic Debugging skill applies ALWAYS:**
+**Use the systematic-debugging skill for every bug:**
 1. Phase 1: Root cause investigation (no fixes yet)
 2. Phase 2: Pattern analysis (compare working vs broken)
 3. Phase 3: Single hypothesis, test minimally
