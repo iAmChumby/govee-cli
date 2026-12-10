@@ -691,12 +691,13 @@ the API gives you.
 
 ### Subagent-Driven Development
 
-This project uses **subagent-driven-development** for all non-trivial changes:
+Use **subagent-driven-development** when a change splits into pieces that can be built independently
+behind a clear interface, and each piece is large enough to repay a subagent reading this file.
+Do small or tightly coupled changes directly. Every non-trivial change then gets:
 
-1. **Task dispatch** — Each feature/fix gets its own subagent
-2. **Spec compliance review** — Code reviewer verifies implementation matches requirements
-3. **Code quality review** — Second review checks for issues (confidence >= 80)
-4. **User validation** — User tests before moving to next task
+1. **Spec compliance review** — Code reviewer verifies implementation matches requirements
+2. **Code quality review** — Second review checks for issues (confidence >= 80)
+3. **User validation** — User tests before moving to next task
 
 **Critical workflow rule:** Never skip reviews. Both spec compliance AND code quality reviews are mandatory.
 
